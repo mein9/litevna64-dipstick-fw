@@ -13,11 +13,23 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import select
 import sys
 import time
 from pathlib import Path
 
-import serial
+try:
+    import serial  # type: ignore[import-not-found]
+except ModuleNotFoundError:
+    serial = None  # POSIX stdlib fallback below
+
+try:
+    import termios
+    import tty
+except ModuleNotFoundError:
+    termios = None
+    tty = None
 
 log = logging.getLogger("lv_flash")
 
@@ -31,7 +43,87 @@ REG_NAMES = {0xF0: "device variant", 0xF1: "protocol version", 0xF2: "hardware r
              0xF3: "firmware major", 0xF4: "firmware minor"}
 
 
-def read_identity(port: serial.Serial) -> dict[int, int]:
+class _PosixSerial:
+    """Minimal raw-TTY serial wrapper using Python stdlib when pyserial is unavailable."""
+
+    def __init__(self, path: str, timeout: float = 5.0) -> None:
+        self._path = path
+        self._timeout = timeout
+        self._fd = -1
+
+    def __enter__(self) -> "_PosixSerial":
+        if termios is None or tty is None:
+            raise RuntimeError("pyserial is required on this platform (pip install pyserial)")
+        fd = os.open(self._path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            os.set_blocking(fd, True)
+            attrs = termios.tcgetattr(fd)
+            tty.setraw(fd)
+            attrs = termios.tcgetattr(fd)
+            attrs[2] |= termios.CLOCAL | termios.CREAD
+            attrs[6][termios.VMIN] = 0
+            attrs[6][termios.VTIME] = 1
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        except Exception:
+            os.close(fd)
+            raise
+        self._fd = fd
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._fd >= 0:
+            os.close(self._fd)
+            self._fd = -1
+
+    def reset_input_buffer(self) -> None:
+        assert termios is not None
+        termios.tcflush(self._fd, termios.TCIFLUSH)
+
+    def flush(self) -> None:
+        assert termios is not None
+        termios.tcdrain(self._fd)
+
+    def write(self, data: bytes) -> int:
+        view = memoryview(data)
+        sent = 0
+        deadline = time.monotonic() + self._timeout
+        while sent < len(view):
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("serial write timed out")
+            _, w, _ = select.select([], [self._fd], [], rem)
+            if not w:
+                raise TimeoutError("serial write timed out")
+            n = os.write(self._fd, view[sent:])
+            if n <= 0:
+                raise OSError("serial write failed")
+            sent += n
+        return sent
+
+    def read(self, size: int = 1) -> bytes:
+        buf = bytearray()
+        deadline = time.monotonic() + self._timeout
+        while len(buf) < size:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            r, _, _ = select.select([self._fd], [], [], rem)
+            if not r:
+                break
+            chunk = os.read(self._fd, size - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return bytes(buf)
+
+
+def open_port(path: str, timeout: float = 5.0):
+    if serial is not None:
+        return serial.Serial(path, timeout=timeout, write_timeout=timeout)
+    return _PosixSerial(path, timeout=timeout)
+
+
+def read_identity(port) -> dict[int, int]:
     """Read registers 0xf0-0xf4. Changes nothing on the unit."""
     port.write(bytes(8))             # reset the protocol to a known state
     port.reset_input_buffer()
@@ -77,7 +169,7 @@ def check_image(image: bytes) -> None:
     log.info("image: %d bytes, stack 0x%08x, start 0x%08x", len(image), stack, entry)
 
 
-def flash(port: serial.Serial, image: bytes, dry_run: bool) -> None:
+def flash(port, image: bytes, dry_run: bool) -> None:
     identity = read_identity(port)
     for reg, value in identity.items():
         log.info("%-17s 0x%02x", REG_NAMES[reg], value)
@@ -125,7 +217,7 @@ def main() -> int:
                 parser.error("flash needs --file")
             image = args.file.read_bytes()
             check_image(image)
-        with serial.Serial(args.port, timeout=5, write_timeout=5) as port:
+        with open_port(args.port, timeout=5) as port:
             if args.action == "info":
                 identity = read_identity(port)
                 for reg, value in identity.items():
