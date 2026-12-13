@@ -654,10 +654,166 @@ static void cal_header(const dt_model_t *m, int y, const char *right) {
   dt_hline(0, y + 23, DT_W, 1, T->border);
 }
 
+#ifdef DT_LITEVNA
+static void draw_oct(int cx, int cy, int r, dt_color_t c) {
+  int d = (r * 7) / 10;
+  int16_t pts[16] = {
+    (int16_t)(cx - d), (int16_t)(cy - r),
+    (int16_t)(cx + d), (int16_t)(cy - r),
+    (int16_t)(cx + r), (int16_t)(cy - d),
+    (int16_t)(cx + r), (int16_t)(cy + d),
+    (int16_t)(cx + d), (int16_t)(cy + r),
+    (int16_t)(cx - d), (int16_t)(cy + r),
+    (int16_t)(cx - r), (int16_t)(cy + d),
+    (int16_t)(cx - r), (int16_t)(cy - d)
+  };
+  dt_poly(pts, 8, c);
+}
+
+static void draw_cal_part_pic(int step, int x, int y, int w, int h) {
+  const dt_color_t card_bg  = DT_RGB(20, 22, 28);
+  const dt_color_t gold_hi  = DT_RGB(248, 218, 108);
+  const dt_color_t gold     = DT_RGB(224, 174, 42);
+  const dt_color_t gold_dk  = DT_RGB(152, 110, 18);
+  const dt_color_t sil_hi   = DT_RGB(232, 238, 244);
+  const dt_color_t silver   = DT_RGB(178, 188, 198);
+  const dt_color_t sil_dk   = DT_RGB(108, 118, 130);
+  const dt_color_t cavity   = DT_RGB(8, 10, 14);
+  const dt_color_t ptfe     = DT_RGB(235, 235, 240);
+  const dt_color_t pin_col  = DT_RGB(255, 232, 120);
+
+  dt_rect(x, y, w, h, card_bg);
+  dt_frame(x, y, w, h, 1, T->border);
+
+  // Left: side profile of the SMA calibration part (mating end on left)
+  int cy = y + 43;
+  if (step == 0) {
+    // OPEN: short gold/brass SMA shell, hollow inside, NO center pin
+    // Threaded mating collar (hollow opening on left)
+    dt_rect(x + 22, cy - 13, 24, 26, gold);
+    dt_rect(x + 22, cy - 13, 24, 5, gold_hi);
+    dt_rect(x + 22, cy + 8, 24, 5, gold_dk);
+    dt_rect(x + 22, cy - 8, 16, 16, cavity);  // deep hollow open cavity (no pin!)
+    // Red/amber dashed indicator inside empty cavity
+    dt_hline(x + 24, cy, 12, 1, T->muted);
+    // Gold hex nut
+    dt_rect(x + 46, cy - 18, 20, 36, gold);
+    dt_rect(x + 46, cy - 18, 20, 7, gold_hi);
+    dt_rect(x + 46, cy + 11, 20, 7, gold_dk);
+    dt_hline(x + 46, cy - 10, 20, 1, gold_dk);
+    dt_hline(x + 46, cy + 10, 20, 1, gold_dk);
+    // Short open back sleeve
+    dt_rect(x + 66, cy - 12, 18, 24, gold);
+    dt_rect(x + 66, cy - 12, 18, 5, gold_hi);
+    dt_rect(x + 66, cy + 7, 18, 5, gold_dk);
+    dt_rect(x + 76, cy - 7, 8, 14, cavity);   // open-backed look
+    dt_text(x + 56, cy - 6, &dt_font_small, cavity, DT_CENTER, "O");
+    dt_text(x + 54, y + 74, &dt_font_small, T->muted, DT_CENTER, "SIDE VIEW");
+  } else if (step == 1) {
+    // SHORT: gold/brass SMA barrel with visible solid gold center PIN
+    // Mating collar + protruding gold center pin
+    dt_rect(x + 22, cy - 13, 24, 26, gold);
+    dt_rect(x + 22, cy - 13, 24, 5, gold_hi);
+    dt_rect(x + 22, cy + 8, 24, 5, gold_dk);
+    dt_rect(x + 22, cy - 8, 15, 16, cavity);
+    dt_rect(x + 16, cy - 2, 22, 4, pin_col);  // bright gold center pin!
+    dt_hline(x + 16, cy + 2, 22, 1, gold_dk);
+    // Gold hex nut
+    dt_rect(x + 46, cy - 18, 20, 36, gold);
+    dt_rect(x + 46, cy - 18, 20, 7, gold_hi);
+    dt_rect(x + 46, cy + 11, 20, 7, gold_dk);
+    dt_hline(x + 46, cy - 10, 20, 1, gold_dk);
+    dt_hline(x + 46, cy + 10, 20, 1, gold_dk);
+    // Solid flat-backed gold shorting body
+    dt_rect(x + 66, cy - 13, 20, 26, gold);
+    dt_rect(x + 66, cy - 13, 20, 5, gold_hi);
+    dt_rect(x + 66, cy + 8, 20, 5, gold_dk);
+    dt_vline(x + 85, cy - 13, 26, 2, gold_dk);
+    dt_text(x + 56, cy - 6, &dt_font_small, cavity, DT_CENTER, "S");
+    dt_text(x + 54, y + 74, &dt_font_small, T->muted, DT_CENTER, "SIDE VIEW");
+  } else {
+    // LOAD: longer silver/steel 50 Ohm terminator with gold center pin
+    // Mating collar + gold center pin
+    dt_rect(x + 16, cy - 12, 20, 24, silver);
+    dt_rect(x + 16, cy - 12, 20, 4, sil_hi);
+    dt_rect(x + 16, cy + 8, 20, 4, sil_dk);
+    dt_rect(x + 16, cy - 7, 13, 14, cavity);
+    dt_rect(x + 10, cy - 2, 20, 4, pin_col);  // gold center pin!
+    // Silver hex nut
+    dt_rect(x + 36, cy - 17, 18, 34, silver);
+    dt_rect(x + 36, cy - 17, 18, 6, sil_hi);
+    dt_rect(x + 36, cy + 11, 18, 6, sil_dk);
+    dt_hline(x + 36, cy - 9, 18, 1, sil_dk);
+    dt_hline(x + 36, cy + 9, 18, 1, sil_dk);
+    // Longer knurled silver/dark terminator barrel with "50" mark
+    dt_rect(x + 54, cy - 13, 44, 26, silver);
+    dt_rect(x + 54, cy - 13, 44, 5, sil_hi);
+    dt_rect(x + 54, cy + 8, 44, 5, sil_dk);
+    for (int kx = 60; kx <= 92; kx += 6) dt_vline(kx, cy - 11, 22, 1, sil_dk);
+    dt_rect(x + 62, cy - 8, 28, 16, cavity);
+    dt_text(x + 76, cy - 6, &dt_font_small, sil_hi, DT_CENTER, "50" OHM);
+    dt_text(x + 54, y + 74, &dt_font_small, T->muted, DT_CENTER, "SIDE VIEW");
+  }
+
+  // Middle: end-on "look inside" view (fastest way to tell O / S / L apart)
+  int ex = x + 138, ey = cy;
+  dt_vline(x + 106, y + 10, h - 20, 1, T->rule);
+  if (step == 0) {
+    draw_oct(ex, ey, 22, gold_dk);
+    draw_oct(ex, ey, 20, gold);
+    draw_oct(ex, ey, 14, gold_hi);
+    draw_oct(ex, ey, 12, cavity);              // completely empty inside!
+    dt_text(ex, y + 74, &dt_font_small, T->accent_text, DT_CENTER, "NO PIN");
+  } else if (step == 1) {
+    draw_oct(ex, ey, 22, gold_dk);
+    draw_oct(ex, ey, 20, gold);
+    draw_oct(ex, ey, 14, gold_hi);
+    draw_oct(ex, ey, 12, cavity);
+    draw_oct(ex, ey, 5, gold_dk);
+    draw_oct(ex, ey, 4, pin_col);              // bright solid center pin!
+    dt_text(ex, y + 74, &dt_font_small, T->accent_text, DT_CENTER, "HAS PIN");
+  } else {
+    draw_oct(ex, ey, 22, sil_dk);
+    draw_oct(ex, ey, 20, silver);
+    draw_oct(ex, ey, 14, ptfe);                // white PTFE dielectric ring
+    draw_oct(ex, ey, 6, gold_dk);
+    draw_oct(ex, ey, 4, pin_col);              // gold center pin in white ring!
+    dt_text(ex, y + 74, &dt_font_small, T->accent_text, DT_CENTER, "50" OHM " PIN");
+  }
+
+  // Right: crisp 3-line visual cheat sheet
+  dt_vline(x + 172, y + 10, h - 20, 1, T->rule);
+  int tx = x + 182;
+  if (step == 0) {
+    dt_text(tx, y + 14, &dt_font_body, gold_hi, DT_LEFT, "GOLD CAP");
+    dt_text(tx, y + 38, &dt_font_small, T->text, DT_LEFT, "Hollow inside");
+    dt_text(tx, y + 56, &dt_font_small, T->text, DT_LEFT, "NO center pin");
+    dt_text(tx, y + 74, &dt_font_small, T->muted, DT_LEFT, "(or bare port)");
+  } else if (step == 1) {
+    dt_text(tx, y + 14, &dt_font_body, gold_hi, DT_LEFT, "GOLD CAP");
+    dt_text(tx, y + 38, &dt_font_small, T->text, DT_LEFT, "Solid closed end");
+    dt_text(tx, y + 56, &dt_font_small, T->text, DT_LEFT, "HAS center pin");
+    dt_text(tx, y + 74, &dt_font_small, T->muted, DT_LEFT, "Short gold body");
+  } else {
+    dt_text(tx, y + 14, &dt_font_body, sil_hi, DT_LEFT, "SILVER / LONG");
+    dt_text(tx, y + 38, &dt_font_small, T->text, DT_LEFT, "50 " OHM " terminator");
+    dt_text(tx, y + 56, &dt_font_small, T->text, DT_LEFT, "HAS center pin");
+    dt_text(tx, y + 74, &dt_font_small, T->muted, DT_LEFT, "White ring inside");
+  }
+}
+#endif
+
 static void build_cal_step(const dt_model_t *m) {
   char b[80], step[16];   // longest line: "Step 2 needs the SHORT. Check the part on PORT 1 and measure again." (68 with the NUL)
   port_arrow();
   char *p = cat(step, "STEP "); p = dt_fmt_uint(p, m->cal_step + 1); cat(p, " OF 3");
+#ifdef DT_LITEVNA
+  cal_header(m, 84, dt_strdup(step));
+  p = cat(b, "Attach the "); cat(p, cal_part[m->cal_step]);
+  dt_text(18, 113, &dt_font_title, T->strong, DT_LEFT, dt_strdup(b));
+  draw_cal_part_pic(m->cal_step, 14, 150, DT_W - 28, 98);
+  int y = 256, rh = 30;
+#else
   cal_header(m, 92, dt_strdup(step));
   p = cat(b, "Attach the "); cat(p, cal_part[m->cal_step]);
   dt_text(18, 126, &dt_font_title, T->strong, DT_LEFT, dt_strdup(b));
@@ -669,6 +825,7 @@ static void build_cal_step(const dt_model_t *m) {
     wrap(18, 168, DT_W - 36, &dt_font_body, T->para, dt_strdup(b), 18);
   }
   int y = 224, rh = 38;
+#endif
   for (int i = 0; i < 3; i++, y += rh) {
     char n[2] = {(char)('1' + i), 0};
     bool cur = (i == m->cal_step), done = (m->cal_done_mask >> i) & 1;
@@ -689,9 +846,17 @@ static void build_cal_step(const dt_model_t *m) {
     } else if (i == 2)
       dt_text(DT_W - 14, y + (rh - dt_font_small.height) / 2, &dt_font_small, T->muted, DT_RIGHT, "50 " OHM);
   }
+#ifdef DT_LITEVNA
+  y += 8;
+#else
   y += 18;
+#endif
   if (m->cal_warn) {
+#ifdef DT_LITEVNA
+    int bh = 78;
+#else
     int bh = 86;
+#endif
     dt_frame(14, y, DT_W - 28, bh, 2, T->warn);
     int16_t t[6] = {36, (int16_t)(y + 14), 48, (int16_t)(y + 36), 24, (int16_t)(y + 36)};
     dt_poly(t, 3, T->warn);
@@ -717,7 +882,11 @@ static void build_cal_step(const dt_model_t *m) {
     dt_rect(27, y + 6, 2, 2, T->muted);
     dt_rect(27, y + 10, 2, 8, T->muted);
     wrap(50, y, DT_W - 68, &dt_font_body, T->muted,
+#ifdef DT_LITEVNA
+         "Finger-tight on PORT 1. Wrong parts are caught automatically.", 18);
+#else
          "The parts are usually stamped O, S and L. A wrong part is caught at the next step.", 18);
+#endif
   }
   soft_keys(m);
 }
