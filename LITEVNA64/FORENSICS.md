@@ -76,3 +76,9 @@ This document summarizes the root causes identified across four problem areas in
 - Fixed the EP0 `CTR_TX` + `CTR_RX` race so `CTR_TX` only sends the next chunk or re-arms `RX_VALID` when `!(r & EP_CTR_RX)`, and `EP_SETUP` resets stale IN transfer state before calling `handle_setup()`.
 - Implemented `CLEAR_FEATURE(ENDPOINT_HALT)` (clearing endpoint data toggle and un-stalling EP1/EP2/EP3), interface/endpoint `GET_STATUS`, and `GET_INTERFACE` cleanly without stalling EP0.
 - Exposed `bool usb_ep0_busy(void)` (`lv_usb_ep0_busy()` in `board.h`) and added a short pre-capture poll window (up to 5 ms) in `dipstick.c` and `measure_point_s11()` whenever an EP0 control transfer is in flight.
+
+## Live Bench Verification (2026-12-12, Zeenko LiteVNA 64 ZN-406, HW rev 2)
+
+- **Bootloader backup:** Flashed `LiteVNA64_Info.bin` via patched `lv_flash.py` (128-byte blocks, 2048-byte `0xFF` sector padding, strict `0x32` ACK) and dumped the full 16 KB Zeenko bootloader (`0x08000000..0x08003FFF`).
+- **Return-to-stock verified:** Entered Zeenko's bootloader via USB (`bootloader`), flashed official `liteVNA64-260713.bin` (`v1.4.10`, 86,584 B padded to 88,064 B) with patched `lv_flash.py` — every block acknowledged with `0x32`, and the unit rebooted cleanly back into stock firmware (`HW 0x02`, `FW 2.2`, normal LCD UI & USB).
+- **Patched DipStick boot & USB verified:** Re-entered bootloader, flashed patched `LiteVNA64_DipStick-V0.1.bin` (128,444 B padded to 129,024 B) — booted cleanly into DipStick Main Menu, USB console responded cleanly (`version`, `help`, full 30-strip 320x480 `capture`).
