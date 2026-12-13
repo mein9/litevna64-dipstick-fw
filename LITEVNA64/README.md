@@ -21,18 +21,25 @@ first* and reported that it works. No measurements were compared against
 another instrument. Expect rough edges, and please report what you see, with
 the hardware version printed on the back of your unit.
 
-**Going back to the stock firmware failed on the one unit tried.** That unit
-is labelled HW version 64-0.3.1. Stock v1.4.10 (`liteVNA64-260713.bin`) was
-written in full through the bootloader, twice, and the screen stayed blank
-with nothing on USB. The bootloader still worked and DipStick went back on.
-The cause is not known. Until it is, flash this only if you can live without
-the stock firmware. See *Going back to the stock firmware* below.
+**Going back to the stock firmware failed on the one unit tried with the original
+flasher.** That unit is labelled HW version 64-0.3.1. Stock v1.4.10
+(`liteVNA64-260713.bin`) was written through the bootloader with the earlier
+`lv_flash.py`, and the screen stayed blank with nothing on USB (the bootloader
+still worked and DipStick went back on). Forensics identified protocol mismatches
+in the original `lv_flash.py` (unpadded trailing flash sector, 1200-byte blocks
+instead of 128-byte blocks, missing 64-byte NOP resync, unchecked ACK byte, and
+reboot without flushing/settling). Those are now fixed and unit-tested in
+`lv_flash.py` / `test_lv_flash.py`, **but the patched flasher and firmware have
+not yet been bench-verified on live hardware** — do not consider return-to-stock
+100% solved until confirmed on a real unit. See *Going back to the stock
+firmware* and [`FORENSICS.md`](FORENSICS.md).
 
-**Known problem:** the USB console does not open from Windows 11 (the port
-is listed, but setting it up fails with "A device attached to the system is
-not functioning"). The USB code is AetherVNA's, developed against Linux. Until
-that is found, `capture` and the `bootloader` command are out of reach from
-Windows; the jog and Settings > Firmware update do not need them.
+**Windows 11 USB console:** the earlier build failed to open on Windows 11
+("A device attached to the system is not functioning") due to USB polling
+starvation during settling delays, single-event polling, an EP0 `CTR_TX`/`CTR_RX`
+race, and stalled `CLEAR_FEATURE(ENDPOINT_HALT)` / `GET_STATUS` requests.
+Patched in `aether/main.c`, `aether/usb.c`, and `dipstick.c` (awaiting live
+Windows 11 hardware verification).
 
 **Check your hardware first.** AetherVNA mapped the board on one unit:
 hardware revision 2 (AT32F403A processor, MS5351M and two MAX2871 signal
@@ -55,11 +62,11 @@ This port drives exactly the same pins, so the same limit applies.
   NanoVNA-F V2 and V2_2 ports. Calibration ranges: HF, VHF/UHF, LoRa/33cm and
   1 to 3 GHz, plus "this band only".
 - **No starter calibrations.** Calibrate a range before trusting a reading.
-- **Sweeps are slower than on the H4**: AetherVNA's settling times are set for
-  accuracy: by its figures about 19 ms a point below 100 MHz and 25 ms above
-  (an estimate, not yet timed on a unit), so a 201-point
-  sweep takes 4 to 5 seconds. Tune Mode (one frequency) updates many times a
-  second.
+- **Sweeps are slower than on the H4**: one-port S11 measurements now use a
+  2-segment capture (Reference + Port 1 only, skipping unused Port 2 — 33%
+  faster at ~7.5 ms capture per point plus synthesizer settle), so a 201-point
+  sweep takes roughly 2.5 to 3.5 seconds. Tune Mode (one frequency) updates
+  many times a second.
 - Not there yet: SD card backup, brightness setting.
 
 ## Install
@@ -99,21 +106,29 @@ anything to that loader: it can erase Zeenko's bootloader.
 
 ### Going back to the stock firmware
 
-**This failed on the test unit, and the cause is not known.** What was done
+**This failed on the test unit with the earlier `lv_flash.py`, and the patched
+flasher still awaits live hardware bench verification.** What was done
 (2026-12-12, unit labelled HW version 64-0.3.1):
 
-1. Stock v1.4.10 (`liteVNA64-260713.bin`) sent through the bootloader with
-   `lv_flash.py`, every block acknowledged: blank screen, nothing on USB.
+1. Stock v1.4.10 (`liteVNA64-260713.bin`) sent through the bootloader with the
+   original `lv_flash.py`: blank screen, nothing on USB.
 2. DipStick's saved data cleared (0x08050000 to 0x0807FFFF, with the eraser
    file below), the stock file sent again, and the unit switched off with USB
    unplugged: still blank.
 3. DipStick V0.1 sent again: it started as before.
 
-What has been ruled out on that unit: the chip is set to 224 KB of RAM, which
-the stock file needs (option byte EOPB0 reads 0xFE); the bootloader starts an
-image whose stack is at the top of that RAM; the bootloader is intact. Not
-yet checked: the stock firmware's own settings at the top of flash (it reads
-0x080FF800), an older stock version, and Zeenko's own upload tool. If you
+What was subsequently found and patched in `lv_flash.py` (see
+[`FORENSICS.md`](FORENSICS.md) for details): `lv_flash.py` now matches DiSlord's
+`NanoVNA-App` bootloader protocol — padding images with `0xFF` to a 2048-byte
+AT32F403A flash sector boundary, sending a 64-byte `0x00` resync preamble,
+writing 128-byte blocks (`0x28 0xe4 0x80 <128 bytes> 0x0d`), strictly checking
+each `0x32` ACK byte, and flushing with a 50 ms settle before rebooting. Until
+this patched flow is confirmed on real hardware, treat return-to-stock as
+unverified and keep a copy of Zeenko's own upload tool / `NanoVNA-App` handy.
+
+What has already been ruled out on that unit: the chip is set to 224 KB of RAM,
+which the stock file needs (option byte EOPB0 reads 0xFE); the bootloader starts
+an image whose stack is at the top of that RAM; the bootloader is intact. If you
 have gone back to stock from DipStick or AetherVNA, on any hardware version,
 please say so in an issue.
 
@@ -154,7 +169,7 @@ Needs only `arm-none-eabi-gcc`.
 sh LITEVNA64/compile.sh        # or: make -C LITEVNA64
 ```
 
-gives `LITEVNA64/build/LiteVNA64_DipStick-V0.1.bin` (about 118 KB; 74 KB of
+gives `LITEVNA64/build/LiteVNA64_DipStick-V0.1.bin` (about 128 KB; 74 KB of
 the 96 KB of RAM). If the compiler is not on the PATH, set `CROSS` to its
 prefix, for example `CROSS=~/.platformio/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi-`.
 
@@ -162,19 +177,20 @@ prefix, for example `CROSS=~/.platformio/packages/toolchain-gccarmnoneeabi/bin/a
 
 | File | What it is |
 |---|---|
-| `aether/` | AetherVNA's files, unchanged, from commit `552a04f` (GPL-3.0-or-later, see `aether/LICENSE`): `main.c` (start-up, clocks, watchdog, boot guard, main loop), `usb.c`, `vna.c` (signal sources, sampling), `lcd.c` (screen, touch controller), `gpio.c`, `font5x7.c` and headers |
+| `aether/` | AetherVNA's hardware layer from commit `552a04f` (GPL-3.0-or-later, see `aether/LICENSE`), with targeted fixes for MAX2871 SPI/PLL lock, 2-segment S11 capture, and Windows 11 USB CDC-ACM (see `FORENSICS.md`) |
 | `board.c`, `board.h` | The only code that touches AetherVNA's: one raw S11 reading at a frequency, the screen turned upright, jog, touch, battery, flash. It also supplies the two functions AetherVNA's main loop calls for its own screens, which is how DipStick gets to run |
-| `dipstick.c` | The NanoVNA-D names DipStick is written against (sweep, one-port calibration, storage, input), after `NANOVNA_F_V2/dipstick.c` |
+| `dipstick.c` | The NanoVNA-D names DipStick is written against (sweep with staging buffer and safe fallback, one-port calibration, storage, input), after `NANOVNA_F_V2/dipstick.c` |
 | `console.c` | The USB console |
-| `lv_flash.py` | Sends a firmware file through Zeenko's bootloader |
+| `lv_flash.py`, `test_lv_flash.py` | Sends a firmware file through Zeenko's bootloader (128-byte blocks, 2048-byte `0xFF` sector padding, strict `0x32` ACK verification) and its mock-serial unit tests |
+| `FORENSICS.md` | Root-cause analysis and summary of the LiteVNA 64 port fixes |
 | `dt_port_arrow.h` | The calibration wizard's "PORT 1" heading |
 
 AetherVNA's own calibration, screens, SD card and console are left out; the
-linker drops what `vna.c` then no longer needs. To move to a newer AetherVNA,
-copy the same files over `aether/` and rebuild.
+linker drops what `vna.c` then no longer needs.
 
 Shared code changed for this port: three lines in `vna_modules/dt_ui.c` (the
-About screen's version line, under `DT_LITEVNA`).
+About screen's version line, under `DT_LITEVNA`) and enabling `dt_cal_repair()`
+for `DT_LITEVNA` in `vna_modules/dt_analyzer.c`.
 
 ## What to test first
 

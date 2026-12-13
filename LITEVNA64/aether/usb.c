@@ -132,6 +132,25 @@ static uint8_t sof_seen;
 /* Kept across a chip reset (.noinit), to see afterwards what the watchdog did. */
 static struct { uint32_t magic, sysresets, restarts_before; } usb_keep __attribute__((section(".noinit")));
 static uint8_t tx_ring[1024];   /* 4 KB before stage 17; output just waits on the host a little more */ static uint16_t tx_head, tx_tail; static uint8_t tx_busy, tx_last_full;
+static uint8_t usb_ready, usb_in_poll;
+static char rx_line[160]; static uint16_t rx_len; static volatile uint8_t line_ready;
+
+static void ep_clear_halt(uint8_t ep_addr)
+{
+    int ep = ep_addr & 0x0F;
+    if (ep == 1 && (ep_addr & 0x80)) {
+        uint16_t r = USB_EPT(1);
+        USB_EPT(1) = (r & EP_KEEP) | EP_CTR_RX | EP_CTR_TX | (r & 0x0040u) | ((r ^ TX_NAK) & 0x0030u);
+        tx_busy = 0; tx_last_full = 0;
+    } else if (ep == 2 && !(ep_addr & 0x80)) {
+        uint16_t r = USB_EPT(2);
+        uint16_t rx_st = line_ready ? 0x2000u : RX_VALID;
+        USB_EPT(2) = (r & EP_KEEP) | EP_CTR_RX | EP_CTR_TX | (r & 0x4000u) | ((r ^ rx_st) & 0x3000u);
+    } else if (ep == 3 && (ep_addr & 0x80)) {
+        uint16_t r = USB_EPT(3);
+        USB_EPT(3) = (r & EP_KEEP) | EP_CTR_RX | EP_CTR_TX | (r & 0x0040u) | ((r ^ TX_NAK) & 0x0030u);
+    }
+}
 
 static void configure_data_eps(void)
 {
@@ -150,7 +169,7 @@ static void handle_setup(void)
     usb_host_seen = 1;                               /* a SETUP: certainly a host */
     uint8_t s[8]; pma_read(BUF_EP0_RX, s, 8);
     uint8_t type = s[0], req = s[1];
-    uint16_t value = s[2] | s[3] << 8, wlen = s[6] | s[7] << 8;
+    uint16_t value = s[2] | (s[3] << 8), index = s[4] | (s[5] << 8), wlen = s[6] | (s[7] << 8);
     setup_req = 0;
     if (type == 0x80 && req == 6) {                    /* GET_DESCRIPTOR */
         uint16_t len;
@@ -163,11 +182,17 @@ static void handle_setup(void)
         pending_addr = value & 0x7F; ep0_send(0, 0, 0); return;
     } else if (type == 0x00 && req == 9) {             /* SET_CONFIGURATION */
         if (value) configure_data_eps();
+        else configured = 0;
         ep0_send(0, 0, 0); return;
     } else if (type == 0x80 && req == 8) {             /* GET_CONFIGURATION */
         static uint8_t c; c = configured; ep0_send(&c, 1, wlen); return;
-    } else if (type == 0x80 && req == 0) {             /* GET_STATUS */
+    } else if ((type == 0x80 || type == 0x81 || type == 0x82) && req == 0) {   /* GET_STATUS (dev/if/ep) */
         static const uint8_t z[2]; ep0_send(z, 2, wlen); return;
+    } else if (type == 0x02 && req == 1 && value == 0) {  /* CLEAR_FEATURE(ENDPOINT_HALT) */
+        ep_clear_halt((uint8_t)index);
+        ep0_send(0, 0, 0); return;
+    } else if (type == 0x81 && req == 10) {            /* GET_INTERFACE */
+        static const uint8_t z; ep0_send(&z, 1, wlen); return;
     } else if (type == 0x21 && req == 0x20) {          /* SET_LINE_CODING: data stage follows */
         setup_req = 0x20; ep_set_rx(0, RX_VALID); return;
     } else if (type == 0xA1 && req == 0x21) {          /* GET_LINE_CODING */
@@ -213,7 +238,6 @@ static void usb_clock_select(void)
     }
 }
 void usb_report(void);
-static char rx_line[160]; static uint16_t rx_len; static volatile uint8_t line_ready;
 static void tx_kick(void);
 
 void con_putc(char c)
@@ -244,6 +268,14 @@ int usb_configured(void) { return configured; }
 /* A bus reset not yet followed by SET_CONFIGURATION: the host is enumerating
  * and must be answered within ~2 ms (SET_ADDRESS), so nothing may block. */
 int usb_enumerating(void) { return enum_wd && !configured; }
+bool usb_ep0_busy(void)
+{
+    if (!usb_ready) return false;
+    if (ep0_left || ep0_zlp || setup_req || pending_addr) return true;
+    uint16_t r = USB_EPT(0);
+    if ((r & (EP_CTR_RX | EP_CTR_TX)) || ((r & 0x0030u) == TX_VALID)) return true;
+    return false;
+}
 /* Enumeration watchdog. A hot replug after a long time on battery could
  * fail to enumerate (error -71) where a cold boot always works. If a bus
  * reset is not followed by SET_CONFIGURATION within 1.5 s, start over as at
@@ -256,6 +288,7 @@ int usb_enumerating(void) { return enum_wd && !configured; }
  * starting over. */
 static void usb_restart(void)
 {
+    usb_ready = 0;
     USB_CFG = 0x0002;                                /* D+ pull-up off */
     USB_CTRL = 0x0001;                               /* core in reset */
     ACC_CTRL1 = 0;
@@ -267,9 +300,10 @@ static void usb_restart(void)
     tx_head = tx_tail = 0; tx_busy = 0; tx_last_full = 0;
     usb_clock_select();
     USB_CFG = 0x0000;                                /* pull-up on: connect */
+    usb_ready = 1;
     n_restart++; restart_run++;
 }
-void usb_poll(void)
+static void usb_poll_inner(void)
 {
     if (enum_wd && !configured && ms_ticks - enum_t > 1500) {
         enum_wd = 0;
@@ -285,63 +319,82 @@ void usb_poll(void)
         }
         return;
     }
+    for (int iter = 0; iter < 16; iter++) {
+        tx_kick();
+        uint16_t ists = USB_INTSTS;
+        if (!(ists & 0xFF00u)) break;
+        if (ists & 0x0400) {                                                          /* bus reset: a host is there */
+            USB_INTSTS = (uint16_t)~0x0400; usb_reset(); usb_host_seen = 0; sof_seen = 0;   /* a host only once SOFs follow */
+            if (!usb_on_pll) ACC_CTRL1 |= 1u;            /* HICK: calibration back on, SOFs are coming */
+            n_reset++; enum_t = ms_ticks; enum_wd = restart_run < 5;   /* enumeration should finish soon (not on a charger's endless reset) */
+            return;
+        }
+        if (ists & 0x0800) {                             /* suspend: the bus went idle (unplugged, or the host asleep) */
+            USB_INTSTS = (uint16_t)~0x0800;
+            /* Without SOFs the automatic trim of the 48 MHz HICK (the USB clock)
+             * wanders; a replug then fails to enumerate (seen 2026-11-11 after
+             * ~25 min on battery). Stop it and put back the boot trim, so the
+             * next connection starts like a cold boot. */
+            if (!usb_on_pll) { ACC_CTRL1 &= ~1u; CRM_CTRL = (CRM_CTRL & ~(0x3Fu << 2)) | hick_trim_boot; }
+            n_susp++;
+        }
+        if (ists & 0x1000) { USB_INTSTS = (uint16_t)~0x1000; if (!usb_on_pll) ACC_CTRL1 |= 1u; n_wake++; }   /* wakeup (resume without a reset): calibration back on */
+        if (ists & 0x0200) { USB_INTSTS = (uint16_t)~0x0200; if (sof_seen < HOST_SOFS && ++sof_seen == HOST_SOFS) usb_host_seen = 1; }   /* SOF: a host is there */
+        if (ists & 0x0100) USB_INTSTS = (uint16_t)~0x0100;                            /* expected SOF missing */
+        if (ists & 0x2000) USB_INTSTS = (uint16_t)~0x2000;                            /* error */
+        if (ists & 0x4000) USB_INTSTS = (uint16_t)~0x4000;                            /* buffer overrun */
+        if (!(ists & 0x8000)) continue;
+        int ep = ists & 0x0F;
+        uint16_t r = USB_EPT(ep);
+        if (ep == 0) {
+            if (r & EP_CTR_TX) {
+                ep_clear(0, EP_CTR_TX);
+                if (pending_addr) { USB_DEVADDR = 0x80 | pending_addr; pending_addr = 0; }
+                if (!(r & EP_CTR_RX)) {
+                    if (ep0_left || ep0_zlp) ep0_send_next();
+                    else ep_set_rx(0, RX_VALID);
+                }
+            }
+            if (r & EP_CTR_RX) {
+                ep_clear(0, EP_CTR_RX);
+                if (r & EP_SETUP) {
+                    ep0_left = 0; ep0_zlp = 0;
+                    handle_setup();
+                } else if (setup_req == 0x20) {
+                    uint16_t n = BT(0, 3) & 0x3FF;
+                    if (n > 7) n = 7;
+                    pma_read(BUF_EP0_RX, ep0_buf, n);
+                    for (uint16_t i = 0; i < n; i++) line_coding[i] = ep0_buf[i];
+                    setup_req = 0; ep0_send(0, 0, 0);
+                } else {
+                    ep_set_rx(0, RX_VALID);              /* status OUT of an IN transfer */
+                }
+            }
+        } else if (ep == 1 && (r & EP_CTR_TX)) {
+            ep_clear(1, EP_CTR_TX); tx_busy = 0;
+        } else if (ep == 2 && (r & EP_CTR_RX)) {
+            ep_clear(2, EP_CTR_RX);
+            uint16_t n = BT(2, 3) & 0x3FF; uint8_t buf[DATA_SIZE];
+            pma_read(BUF_EP2_RX, buf, n);
+            for (uint16_t i = 0; i < n; i++) {
+                char c = buf[i];
+                if (line_ready) break;                   /* only while the previous line runs: dropped */
+                if (c == '\r' || c == '\n') { if (rx_len) { rx_line[rx_len] = 0; line_ready = 1; } }
+                else if (rx_len < sizeof rx_line - 1) rx_line[rx_len++] = c;
+            }
+            if (!line_ready) ep_set_rx(2, RX_VALID);     /* else NAK until the line has run */
+        } else if (ep == 3 && (r & EP_CTR_TX)) {
+            ep_clear(3, EP_CTR_TX);
+        }
+    }
     tx_kick();
-    uint16_t ists = USB_INTSTS;
-    if (ists & 0x0400) {                                                          /* bus reset: a host is there */
-        USB_INTSTS = (uint16_t)~0x0400; usb_reset(); usb_host_seen = 0; sof_seen = 0;   /* a host only once SOFs follow */
-        if (!usb_on_pll) ACC_CTRL1 |= 1u;            /* HICK: calibration back on, SOFs are coming */
-        n_reset++; enum_t = ms_ticks; enum_wd = restart_run < 5;   /* enumeration should finish soon (not on a charger's endless reset) */
-        return;
-    }
-    if (ists & 0x0800) {                             /* suspend: the bus went idle (unplugged, or the host asleep) */
-        USB_INTSTS = (uint16_t)~0x0800;
-        /* Without SOFs the automatic trim of the 48 MHz HICK (the USB clock)
-         * wanders; a replug then fails to enumerate (seen 2026-11-11 after
-         * ~25 min on battery). Stop it and put back the boot trim, so the
-         * next connection starts like a cold boot. */
-        if (!usb_on_pll) { ACC_CTRL1 &= ~1u; CRM_CTRL = (CRM_CTRL & ~(0x3Fu << 2)) | hick_trim_boot; }
-        n_susp++;
-    }
-    if (ists & 0x1000) { USB_INTSTS = (uint16_t)~0x1000; if (!usb_on_pll) ACC_CTRL1 |= 1u; n_wake++; }   /* wakeup (resume without a reset): calibration back on */
-    if (ists & 0x0200) { USB_INTSTS = (uint16_t)~0x0200; if (sof_seen < HOST_SOFS && ++sof_seen == HOST_SOFS) usb_host_seen = 1; }   /* SOF: a host is there */
-    if (ists & 0x0100) USB_INTSTS = (uint16_t)~0x0100;                            /* expected SOF missing */
-    if (ists & 0x2000) USB_INTSTS = (uint16_t)~0x2000;                            /* error */
-    if (ists & 0x4000) USB_INTSTS = (uint16_t)~0x4000;                            /* buffer overrun */
-    if (!(ists & 0x8000)) return;
-    int ep = ists & 0x0F;
-    uint16_t r = USB_EPT(ep);
-    if (ep == 0) {
-        if (r & EP_CTR_TX) {
-            ep_clear(0, EP_CTR_TX);
-            if (pending_addr) { USB_DEVADDR = 0x80 | pending_addr; pending_addr = 0; }
-            if (ep0_left || ep0_zlp) ep0_send_next();
-            else ep_set_rx(0, RX_VALID);
-        }
-        if (r & EP_CTR_RX) {
-            ep_clear(0, EP_CTR_RX);
-            if (r & EP_SETUP) handle_setup();
-            else if (setup_req == 0x20) {
-                pma_read(BUF_EP0_RX, ep0_buf, 7);
-                for (int i = 0; i < 7; i++) line_coding[i] = ep0_buf[i];
-                setup_req = 0; ep0_send(0, 0, 0);
-            } else ep_set_rx(0, RX_VALID);             /* status OUT of an IN transfer */
-        }
-    } else if (ep == 1 && (r & EP_CTR_TX)) {
-        ep_clear(1, EP_CTR_TX); tx_busy = 0;
-    } else if (ep == 2 && (r & EP_CTR_RX)) {
-        ep_clear(2, EP_CTR_RX);
-        uint16_t n = BT(2, 3) & 0x3FF; uint8_t buf[DATA_SIZE];
-        pma_read(BUF_EP2_RX, buf, n);
-        for (uint16_t i = 0; i < n; i++) {
-            char c = buf[i];
-            if (line_ready) break;                       /* only while the previous line runs: dropped */
-            if (c == '\r' || c == '\n') { if (rx_len) { rx_line[rx_len] = 0; line_ready = 1; } }
-            else if (rx_len < sizeof rx_line - 1) rx_line[rx_len++] = c;
-        }
-        if (!line_ready) ep_set_rx(2, RX_VALID);         /* else NAK until the line has run */
-    } else if (ep == 3 && (r & EP_CTR_TX)) {
-        ep_clear(3, EP_CTR_TX);
-    }
+}
+void usb_poll(void)
+{
+    if (!usb_ready || usb_in_poll) return;
+    usb_in_poll = 1;
+    usb_poll_inner();
+    usb_in_poll = 0;
 }
 
 /* A transfer that ends on a full packet needs a zero-length packet after it:
@@ -374,6 +427,7 @@ void usb_take_line(void)
 
 void usb_init(void)
 {
+    usb_ready = 0;
     CRM_APB1EN |= 1u << 23;
     CRM_APB2EN |= 1u << 22;
     USB_CFG = 0x0002;                                   /* D+ pull-up off: host sees a disconnect */
@@ -386,6 +440,7 @@ void usb_init(void)
     hick_trim_boot = CRM_CTRL & (0x3Fu << 2);        /* HICKTRIM before any calibration */
     usb_clock_select();
     USB_CFG = 0x0000;
+    usb_ready = 1;
 }
 
 void usb_reconnect(void) { con_flush(); usb_restart(); }   /* console `usb restart`: a test of enumeration as it stands */

@@ -14,6 +14,7 @@
  *
  * GPL v3 or later, like DipStick and AetherVNA.
  */
+#include <math.h>
 #include "aether/hw.h"
 #include "aether/vna.h"
 #include "aether/lcd.h"
@@ -32,6 +33,7 @@ void lv_sleep_ms(uint32_t ms)
     while (lv_ms() - t0 < ms) ;
 }
 int lv_usb_busy(void) { return usb_enumerating(); }
+int lv_usb_ep0_busy(void) { return usb_ep0_busy() ? 1 : 0; }
 
 /* ---------- start ---------- */
 #define MADCTL_UPRIGHT 0x48            /* MX + BGR: AetherVNA's landscape (0x28) turned a quarter turn */
@@ -59,11 +61,12 @@ int lv_measure_s11(uint32_t hz, float *re, float *im)
 {
     *re = *im = 0;
     if (!clock_on_tcxo()) return -1;
-    if (measure_point(0, hz) < 0) return -1;
+    if (measure_point_s11(0, hz) < 0) return -1;
+    if (pts[0].flags & (PF_LOWREF | PF_MISSED | PF_CLIP)) return -1;
     float a = pts[0].s11.re, b = pts[0].s11.im;
-    if (a != a || b != b || a > 1e6f || a < -1e6f || b > 1e6f || b < -1e6f) return -1;   /* no reference signal */
+    if (!isfinite(a) || !isfinite(b) || a > 1e6f || a < -1e6f || b > 1e6f || b < -1e6f) return -1;
     *re = a; *im = b;
-    return pts[0].flags;
+    return 0;
 }
 
 /* ---------- screen ---------- */

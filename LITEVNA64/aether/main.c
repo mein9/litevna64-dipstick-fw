@@ -82,11 +82,25 @@ void *memcpy(void *d, const void *s, unsigned n) { uint8_t *p = d; const uint8_t
 
 /* ---- clocks ---- */
 static uint32_t core_hz = 48000000;
+volatile uint32_t ms_ticks;
+static uint32_t last_cyc;
+static void tick(void)
+{
+    uint32_t now = DWT_CYCCNT, per = core_hz / 1000;
+    while (now - last_cyc >= per) { last_cyc += per; ms_ticks++; }
+}
 void delay_cycles(uint32_t n) { uint32_t t0 = DWT_CYCCNT; while (DWT_CYCCNT - t0 < n) ; }
 void delay_us(uint32_t us)
 {
-    while (us > 10000) { delay_cycles(core_hz / 100); us -= 10000; wdt_feed(); }
-    delay_cycles(us * (core_hz / 1000000));
+    uint32_t cyc_per_us = core_hz / 1000000u;
+    while (us >= 200u) {
+        delay_cycles(200u * cyc_per_us);
+        us -= 200u;
+        wdt_feed();
+        tick();
+        usb_poll();
+    }
+    if (us) delay_cycles(us * cyc_per_us);
 }
 
 static void clocks_init(void)
@@ -105,7 +119,7 @@ static void clocks_init(void)
     CRM_AHBRST  = 0xFFFFFFFF; CRM_AHBRST  = 0;
     CRM_MISC1 |= 1u << 25;               /* HICK 48 MHz */
     CRM_MISC3 |= (1u << 9) | (1u << 8);  /* to SCLK and USB */
-    DEMCR |= 1u << 24; DWT_CYCCNT = 0; DWT_CTRL |= 1;
+    DEMCR |= 1u << 24; DWT_CYCCNT = 0; last_cyc = 0; DWT_CTRL |= 1;
 }
 
 int clock_on_tcxo(void) { return ((CRM_CFG >> 2) & 3) == 2; }
@@ -149,14 +163,6 @@ void enter_bootloader(void)
 }
 
 /* ---- main loop ---- */
-volatile uint32_t ms_ticks;
-static uint32_t last_cyc;
-static void tick(void)
-{
-    uint32_t now = DWT_CYCCNT, per = core_hz / 1000;
-    while (now - last_cyc >= per) { last_cyc += per; ms_ticks++; }
-}
-
 void service(void)
 {
     wdt_feed();

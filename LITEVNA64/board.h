@@ -27,6 +27,7 @@ int  lv_init(void);
 uint32_t lv_ms(void);                  /* milliseconds since power-on; also keeps USB and the watchdog served */
 void lv_sleep_ms(uint32_t ms);
 int  lv_usb_busy(void);                /* a computer is setting up the USB link: nothing may block for now */
+int  lv_usb_ep0_busy(void);            /* an EP0 control transfer is in flight: poll briefly before capture */
 
 /* Raw reflection at hz (test port / reference). 0 = good, > 0 = measured with
  * a warning (clipping, weak reference), < 0 = no reading (re, im are 0). */

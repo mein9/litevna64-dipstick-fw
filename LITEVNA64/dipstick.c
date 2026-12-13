@@ -281,23 +281,37 @@ static void cal_interpolate(freq_t f, float c[3][2]) {
     }
 }
 
+static float sweep_tmp[SWEEP_POINTS_MAX][2];
+
 // One sweep into measured[0]. Returns false if the jog or a touch cut it short.
 static bool sweep(bool break_on_operation) {
   int n = sweep_points;
   bool apply = (cal_status & CALSTAT_APPLY) != 0;
   bool same_grid = cal_frequency0 == frequency0 && cal_frequency1 == frequency1 && cal_sweep_points == n;
-  float last[2] = {0, 0};                              // the last good raw reading
+  float last[2] = {1.0f, 0.0f};                        // last good raw reading
+  bool have_last = false;
+  int first_valid = -1;
   lv_sweep_begin();
   for (int i = 0; i < n; i++) {
     // A computer setting up the USB link must be answered within milliseconds, and a reading
     // takes longer than that: let it finish first (it gives up by itself after 1.5 s)
     for (uint32_t t0 = lv_ms(); lv_usb_busy() && lv_ms() - t0 < 3000;) {}
+    // Let any in-flight EP0 control transfer finish before entering capture2()
+    for (uint32_t t0 = lv_ms(); lv_usb_ep0_busy() && lv_ms() - t0 < 5;) {}
     freq_t f = getFrequency(i);
     float d[2];
     int ok = lv_measure_s11(f, &d[0], &d[1]);
     for (int retry = 0; ok < 0 && retry < 2; retry++) ok = lv_measure_s11(f, &d[0], &d[1]);
-    if (ok < 0) { d[0] = last[0]; d[1] = last[1]; }    // no reading: the point before it, never a made-up perfect match
-    else { last[0] = d[0]; last[1] = d[1]; }
+    if (ok < 0) {
+      if (!have_last) {
+        sweep_tmp[i][0] = 1.0f; sweep_tmp[i][1] = 0.0f;  // placeholder until leading points are back-filled
+        goto next_point;
+      }
+      d[0] = last[0]; d[1] = last[1];                  // no reading: repeat the last good raw reading
+    } else {
+      last[0] = d[0]; last[1] = d[1];
+      if (!have_last) { have_last = true; first_valid = i; }
+    }
     if (apply) {
       float c[3][2];
       if (same_grid) memcpy(c, (float[3][2]){{cal_data[0][i][0], cal_data[0][i][1]}, {cal_data[1][i][0], cal_data[1][i][1]},
@@ -305,12 +319,25 @@ static bool sweep(bool break_on_operation) {
       else cal_interpolate(f, c);
       apply_error_term(d, c);
     }
-    measured[0][i][0] = d[0]; measured[0][i][1] = d[1];
+    sweep_tmp[i][0] = d[0]; sweep_tmp[i][1] = d[1];
+  next_point:
     if (break_on_operation) {
       input_poll();
       if (operation_requested) return false;
     }
   }
+  if (first_valid > 0) {
+    for (int i = 0; i < first_valid; i++) {
+      sweep_tmp[i][0] = sweep_tmp[first_valid][0];
+      sweep_tmp[i][1] = sweep_tmp[first_valid][1];
+    }
+  } else if (first_valid < 0) {
+    for (int i = 0; i < n; i++) {
+      sweep_tmp[i][0] = 1.0f;                          // open / SWR inf, never 0,0 (SWR 1.00)
+      sweep_tmp[i][1] = 0.0f;
+    }
+  }
+  memcpy(measured[0], sweep_tmp, (size_t)n * sizeof sweep_tmp[0]);
   return true;
 }
 static void dt_sweep_now(freq_t lo, freq_t hi, uint16_t points) {

@@ -4,6 +4,7 @@
  * Register addresses from Artery's AT32F403A/407 Reference Manual (RM V2.06).
  * Board wiring as measured with the probe firmware (see NOTES.md). */
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 #define REG(a)   (*(volatile uint32_t *)(a))
@@ -102,6 +103,7 @@ void service(void);        /* USB and console, called from long loops */
 /* gpio.c */
 void pin_cfg(uint8_t pp, uint32_t cfg);
 void pin_out(uint8_t pp, int level);    /* push-pull output, 2 MHz */
+void pin_out_fast(uint8_t pp, int level); /* push-pull output, 50 MHz */
 void pin_od(uint8_t pp);                /* open-drain output, released */
 void pin_set(uint8_t pp, int level);
 int  pin_read(uint8_t pp);
@@ -124,6 +126,7 @@ void con_flush(void);
 void usb_report(void);
 void usb_reconnect(void);
 int  usb_enumerating(void);
+bool usb_ep0_busy(void);
 void usb_take_line(void);
 
 /* console.c */

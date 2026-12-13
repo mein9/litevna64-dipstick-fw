@@ -700,7 +700,7 @@ static float dt_med7(float *v, int n) {
   return v[n / 2];
 }
 
-#ifdef DT_V2
+#if defined(DT_V2) && !defined(DT_LITEVNA)
 // The V2 stores raw OPEN/SHORT/LOAD readings, not error terms, and has no
 // 300 MHz generator mode change: nothing to repair.
 int dt_cal_repair(void) { return 0; }

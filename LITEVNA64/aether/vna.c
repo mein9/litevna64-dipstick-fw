@@ -143,20 +143,23 @@ static int ms_tune(uint64_t f, uint64_t *tuned)
 /* ---------- MAX2871 pair: CLK PA2, DATA PA3, LE PA1 (stimulus) / PA4 (LO) ---------- */
 void mx_write(uint8_t le, uint32_t w)
 {
-    pin_set(le, 0); pin_set(P_SYN_CLK, 0);
+    pin_set(le, 0); pin_set(P_SYN_CLK, 0); delay_cycles(12);
     for (int i = 31; i >= 0; i--) {
-        pin_set(P_SYN_DATA, w >> i & 1); delay_cycles(4);
-        pin_set(P_SYN_CLK, 1); delay_cycles(4); pin_set(P_SYN_CLK, 0);
+        pin_set(P_SYN_DATA, (w >> i) & 1); delay_cycles(12);
+        pin_set(P_SYN_CLK, 1); delay_cycles(12);
+        pin_set(P_SYN_CLK, 0); delay_cycles(12);
     }
-    delay_cycles(4); pin_set(le, 1); delay_cycles(4); pin_set(le, 0);
+    pin_set(le, 1); delay_cycles(12); pin_set(le, 0); delay_cycles(12);
 }
 #define MX_M 4000u
 static uint32_t mx_r4(uint32_t diva, int on)
-{   /* reserved 011, BS = 480 (VAS clock 50 kHz), FB = fundamental, DIVA, RFA_EN, APWR = 0 */
-    return (3u << 29) | (1u << 24) | (1u << 23) | (diva << 20) | (0xE0u << 12) | ((on ? 1u : 0u) << 5) | 4u;
+{   /* reserved 011, BS = 960 (0x3C0: 48 MHz PFD / 50 kHz VAS clock), FB = fundamental, DIVA, RFA_EN, APWR = 0 */
+    return (3u << 29) | (3u << 24) | (1u << 23) | (diva << 20) | (0xC0u << 12) | ((on ? 1u : 0u) << 5) | 4u;
 }
-static const uint32_t MX_R2 = (1u << 14) | (7u << 9) | (1u << 6) | 2u;   /* R = 1, CP = 7, PDP + */
-static const uint32_t MX_R1 = (1u << 29) | (1u << 15) | (MX_M << 3) | 1u; /* CPL = 01, P = 1, M */
+static const uint32_t MX_R3 = (2u << 15) | (6u << 3) | 3u;                         /* CDM = 2, CDIV = 6 */
+static const uint32_t MX_R2 = (1u << 25) | (1u << 14) | (15u << 9) | (1u << 6) | 2u; /* DBR = 1 (48 MHz PFD), R = 1, CP = 15, PDP + */
+static const uint32_t MX_R1 = (3u << 29) | (1u << 15) | (MX_M << 3) | 1u;          /* CPL = 11, P = 1, M */
+static const uint32_t MX_R0_INIT = (100u << 15);                                    /* N = 100, F = 0 (4.8 GHz VCO) */
 static uint32_t mx_last_diva = 99;
 static void mx_off(void)
 {
@@ -169,10 +172,18 @@ static void mx_off(void)
 }
 static void mx_init(void)
 {
-    for (int k = 0; k < 2; k++) {
-        uint8_t le = k ? P_LE_LO : P_LE_STIM;
-        mx_write(le, 0x00400005u); mx_write(le, mx_r4(0, 1)); mx_write(le, 0x0000000Bu);
-        mx_write(le, MX_R2); mx_write(le, MX_R1);
+    /* MAX2871 datasheet power-up sequence: program R5..R0 twice with a 20 ms pause between writes. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int k = 0; k < 2; k++) {
+            uint8_t le = k ? P_LE_LO : P_LE_STIM;
+            mx_write(le, 0x00400005u);
+            mx_write(le, mx_r4(0, 1));
+            mx_write(le, MX_R3);
+            mx_write(le, MX_R2);
+            mx_write(le, MX_R1);
+            mx_write(le, MX_R0_INIT);
+        }
+        if (pass == 0) delay_us(20000);
     }
     mx_last_diva = 99;
 }
@@ -181,15 +192,15 @@ static int mx_tune(uint64_t f, uint64_t *tuned)
     uint32_t diva = 0;
     while (diva < 7 && (f << diva) < 3000000000ull) diva++;
     uint64_t vco = f << diva;
-    uint64_t u = (vco + 3000) / 6000;               /* VCO in 6 kHz units (24 MHz / M) */
-    uint64_t ulo = u + (2ull << diva);              /* exactly IF_HZ above at the output */
+    uint64_t u = (vco + 6000) / 12000;              /* VCO in 12 kHz units (48 MHz PFD / M) */
+    uint64_t ulo = u + (1ull << diva);              /* exactly IF_HZ (12 kHz) above at the output */
     if (diva != mx_last_diva) {
         mx_write(P_LE_STIM, mx_r4(diva, 1) | ((uint32_t)(sweep_cfg.txpower & 3) << 3)); mx_write(P_LE_LO, mx_r4(diva, 1));   /* APWR: stimulus only */
         mx_last_diva = diva;
     }
     mx_write(P_LE_STIM, (uint32_t)((u / MX_M) << 15) | (uint32_t)((u % MX_M) << 3));
     mx_write(P_LE_LO, (uint32_t)((ulo / MX_M) << 15) | (uint32_t)((ulo % MX_M) << 3));
-    *tuned = (u * 6000) >> diva;
+    *tuned = (u * 12000) >> diva;
     return 0;
 }
 
@@ -202,7 +213,7 @@ uint32_t tune_settle_us = 0;                        /* extra delay after each re
  * ~3.5 ms to repeat and ~6 ms to settle within 0.001 dB; the MAX2871 pair
  * 1 ms for 0.01 deg; a band change 20 ms. */
 #define SETTLE_LOW_US  6000                 /* MS5351M: repeat <0.01 dB from 3.5 ms; 6 ms leaves <0.001 dB mean bias */
-#define SETTLE_HIGH_US 1000                /* 300 us left 0.04 deg mean phase bias, 1 ms 0.01 */
+#define SETTLE_HIGH_US 2000                /* MAX2871: 2 ms allows VAS + PLL lock across all divider bands */
 #define SETTLE_BAND_US 20000               /* 10 ms left 0.0012 dB on the first point */
 /* IF gain by frequency, measured with the thru (NOTES.md): keeps the largest of
  * the three IF segments near 1100-1400 counts, against clipping near 2000.
@@ -389,16 +400,16 @@ uint16_t adc_single(int ch)
  * DC at the IF bin, so the result is the same (checked against dft3 by `raw`).
  * The samples are still stored for `raw`. */
 uint32_t capture_cycles, capture_seq, capture_retries;
-int capture3(int settle, uint16_t *buf, int *n_out, uint8_t *clip, cpx out[4])
+static int capture_segs(int nseg, int settle, uint16_t *buf, int *n_out, uint8_t *clip, cpx *out)
 {
     static const uint8_t st[4][2] = { {1, 0}, {0, 0}, {0, 1}, {1, 0} };
-    int nseg = sweep_cfg.bracket ? 4 : 3, seg = SEG_N + settle, total = nseg * seg;
-    if (settle < 0 || settle > 300) return -1;
+    int seg = SEG_N + settle, total = nseg * seg;
+    if (nseg < 1 || nseg > 4 || settle < 0 || settle > 300) return -1;
     /* Each boundary is two stores of precomputed masks (PA6, PA7 on GPIOA):
      * a function call there cost a conversion per boundary from stage 21 on
      * (NOTES.md, stage 24). */
     uint32_t set_m[4], clr_m[4];
-    for (int q = 0; q < 4; q++) {
+    for (int q = 0; q < nseg; q++) {
         set_m[q] = (st[q][0] ? 1u << (P_STIM_PORT & 15) : 0) | (st[q][1] ? 1u << (P_RX_SEL & 15) : 0);
         clr_m[q] = (st[q][0] ? 0 : 1u << (P_STIM_PORT & 15)) | (st[q][1] ? 0 : 1u << (P_RX_SEL & 15));
     }
@@ -444,6 +455,14 @@ int capture3(int settle, uint16_t *buf, int *n_out, uint8_t *clip, cpx out[4])
      * one ADC period (82 cycles); the fixed overhead is under one period. */
     uint32_t over = capture_cycles - (uint32_t)(total - 1) * ADC_PERIOD;
     return capture_cycles < (uint32_t)(total - 1) * ADC_PERIOD ? 0 : (int)(over / ADC_PERIOD);
+}
+int capture3(int settle, uint16_t *buf, int *n_out, uint8_t *clip, cpx out[4])
+{
+    return capture_segs(sweep_cfg.bracket ? 4 : 3, settle, buf, n_out, clip, out);
+}
+int capture2(int settle, uint16_t *buf, int *n_out, uint8_t *clip, cpx out[2])
+{
+    return capture_segs(2, settle, buf, n_out, clip, out);
 }
 
 /* Hann-windowed DFT of each segment at exactly 41 cycles per 2000 samples,
@@ -493,17 +512,46 @@ int measure_point(int i, uint64_t f)
         if (miss) fl |= PF_MISSED;                            /* still short of samples after three tries */
         float r2 = c_abs2(z[0]);
         if (clip) fl |= PF_CLIP;
-        if (r2 < 400.0f) { fl |= PF_LOWREF; r2 = r2 > 0 ? r2 : 1; }   /* below 20 counts */
         cpx r1 = z[0], r2c = z[0];
         if (sweep_cfg.bracket) {                              /* reference interpolated to each port's time */
             r1  = c_add(c_mk(z[0].re * (2.0f / 3), z[0].im * (2.0f / 3)), c_mk(z[3].re / 3, z[3].im / 3));
             r2c = c_add(c_mk(z[0].re / 3, z[0].im / 3), c_mk(z[3].re * (2.0f / 3), z[3].im * (2.0f / 3)));
         }
-        a11 = c_add(a11, c_div(z[1], r1)); a21 = c_add(a21, c_div(z[2], r2c));
+        float r1_2 = c_abs2(r1), r2c_2 = c_abs2(r2c);
+        if (r2 < 400.0f || r1_2 < 400.0f || r2c_2 < 400.0f) fl |= PF_LOWREF;   /* below 20 counts */
+        if (r1_2 >= 1e-12f) a11 = c_add(a11, c_div(z[1], r1));
+        if (r2c_2 >= 1e-12f) a21 = c_add(a21, c_div(z[2], r2c));
         aref += c_abs(z[0]);
         service();
     }
     p->s11 = c_mk(a11.re / avg, a11.im / avg); p->s21 = c_mk(a21.re / avg, a21.im / avg);
+    p->ref = aref / avg; p->f_tuned = tuned; p->flags = fl;
+    return 0;
+}
+
+int measure_point_s11(int i, uint64_t f)
+{
+    point_t *p = &pts[i];
+    uint64_t tuned = 0;
+    p->flags = 0;
+    if (tune(f, &tuned) < 0) { p->flags = PF_RANGE; p->f_tuned = f; p->s11 = p->s21 = c_mk(0, 0); p->ref = 0; return -1; }
+    cpx a11 = c_mk(0, 0); float aref = 0; uint8_t fl = 0;
+    int avg = avg_for(f);
+    for (int k = 0; k < avg; k++) {
+        int n; uint8_t clip; cpx z[2];
+        if (k && sweep_cfg.retune) tune(f, &tuned);           /* a fresh synthesizer state per capture */
+        for (uint32_t t0 = ms_ticks; usb_ep0_busy() && ms_ticks - t0 < 5u;) service();
+        int miss = capture2(sweep_cfg.settle, adc_buf, &n, &clip, z);
+        for (int t = 0; miss > 0 && t < 3; t++) { capture_retries++; miss = capture2(sweep_cfg.settle, adc_buf, &n, &clip, z); }
+        if (miss) fl |= PF_MISSED;
+        float r2 = c_abs2(z[0]);
+        if (clip) fl |= PF_CLIP;
+        if (r2 < 400.0f) fl |= PF_LOWREF;                     /* below 20 counts */
+        if (r2 >= 1e-12f) a11 = c_add(a11, c_div(z[1], z[0]));
+        aref += c_abs(z[0]);
+        service();
+    }
+    p->s11 = c_mk(a11.re / avg, a11.im / avg); p->s21 = c_mk(0, 0);
     p->ref = aref / avg; p->f_tuned = tuned; p->flags = fl;
     return 0;
 }

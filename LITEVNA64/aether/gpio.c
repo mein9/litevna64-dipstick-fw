@@ -12,6 +12,7 @@ void pin_set(uint8_t pp, int level)
     if (level) GPIO_SCR(pp >> 4) = 1u << (pp & 15); else GPIO_CLR(pp >> 4) = 1u << (pp & 15);
 }
 void pin_out(uint8_t pp, int level) { pin_set(pp, level); pin_cfg(pp, 0x2); }
+void pin_out_fast(uint8_t pp, int level) { pin_set(pp, level); pin_cfg(pp, 0x3); }
 void pin_od(uint8_t pp) { pin_set(pp, 1); pin_cfg(pp, 0x6); }
 int  pin_read(uint8_t pp) { return (GPIO_IDT(pp >> 4) >> (pp & 15)) & 1; }
 void pin_input(uint8_t pp, int pull)
@@ -25,8 +26,8 @@ void gpio_init(void)
 {
     CRM_APB2EN |= 1u | (0xFu << 2) | (1u << 9) | (1u << 12);   /* IOMUX, GPIOA-D, ADC1, SPI1 */
     IOMUX_REMAP = (IOMUX_REMAP & ~(7u << 24)) | (2u << 24) | 1u; /* JTAG off (SWD kept), SPI1 on PB3/PB4/PB5 */
-    pin_out(P_LE_STIM, 0); pin_out(P_LE_LO, 0);
-    pin_out(P_SYN_CLK, 0); pin_out(P_SYN_DATA, 0);
+    pin_out_fast(P_LE_STIM, 0); pin_out_fast(P_LE_LO, 0);
+    pin_out_fast(P_SYN_CLK, 0); pin_out_fast(P_SYN_DATA, 0);
     pin_out(P_STIM_PORT, 1);                 /* stimulus to the reference path until a measurement */
     pin_out(P_RX_SEL, 0);
     pin_out(P_BAND, 0);

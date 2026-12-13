@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from pathlib import Path
 
 import serial
@@ -22,7 +23,10 @@ log = logging.getLogger("lv_flash")
 
 FLASH_START = 0x08004000
 SETTINGS_START = 0x08050000          # DipStick and AetherVNA keep saved data from here up
-BLOCK = 1200                         # bytes per acknowledged block, as in the V2 script
+SECTOR_SIZE = 2048                   # AT32F403A flash sector size
+BLOCK = 128                          # bytes per acknowledged block (matches DiSlord's NanoVNA-App)
+ACK_OK = b"\x32"                     # expected bootloader reply to 0x0d (indicate)
+RESYNC_NOPS = b"\x00" * 64           # protocol resync before setting flash address
 REG_NAMES = {0xF0: "device variant", 0xF1: "protocol version", 0xF2: "hardware revision",
              0xF3: "firmware major", 0xF4: "firmware minor"}
 
@@ -52,6 +56,14 @@ def block_command(data: bytes) -> bytes:
     return b"".join(parts)
 
 
+def pad_image(image: bytes, sector_size: int = SECTOR_SIZE) -> bytes:
+    """Pad firmware image with 0xFF to an AT32F403A flash sector boundary."""
+    rem = len(image) % sector_size
+    if rem == 0:
+        return image
+    return image + b"\xFF" * (sector_size - rem)
+
+
 def check_image(image: bytes) -> None:
     """Refuse a file that does not look like a program for 0x08004000."""
     if len(image) < 1024 or len(image) > SETTINGS_START - FLASH_START:
@@ -71,17 +83,30 @@ def flash(port: serial.Serial, image: bytes, dry_run: bool) -> None:
         log.info("%-17s 0x%02x", REG_NAMES[reg], value)
     if not in_bootloader(identity):
         raise RuntimeError("the unit is running its firmware, not the bootloader: switch it on with the jog pressed in")
+    padded = pad_image(image)
+    if len(padded) > SETTINGS_START - FLASH_START:
+        raise ValueError(f"padded image ({len(padded)} bytes) exceeds flash area before settings")
     if dry_run:
-        log.info("dry run: bootloader found, %d bytes would be written at 0x%08x; nothing sent", len(image), FLASH_START)
+        log.info("dry run: bootloader found, %d bytes (%d padded to %d-byte sector) would be written at 0x%08x; nothing sent",
+                 len(image), len(padded), SECTOR_SIZE, FLASH_START)
         return
+    port.write(RESYNC_NOPS)
     port.write(b"\x22\xe0" + FLASH_START.to_bytes(4, "little"))
-    for offset in range(0, len(image), BLOCK):
-        port.write(block_command(image[offset:offset + BLOCK]))
-        if len(port.read(1)) != 1:
+    for offset in range(0, len(padded), BLOCK):
+        port.write(block_command(padded[offset:offset + BLOCK]))
+        ack = port.read(1)
+        if len(ack) != 1:
             raise TimeoutError(f"no answer after the block at offset {offset}: the image is incomplete, "
                                "leave the unit in the bootloader and send a file again")
-        log.info("written %d / %d", min(offset + BLOCK, len(image)), len(image))
+        if ack != ACK_OK:
+            raise RuntimeError(f"unexpected bootloader ACK 0x{ack[0]:02x} (expected 0x32) at offset {offset}: "
+                               "the image is incomplete, leave the unit in the bootloader and send a file again")
+        if (offset + BLOCK) % SECTOR_SIZE == 0 or offset + BLOCK >= len(padded):
+            log.info("written %d / %d", min(offset + BLOCK, len(padded)), len(padded))
+    port.flush()
+    time.sleep(0.05)
     port.write(bytes([0x20, 0xEF, 0x5E]))    # restart into the new firmware
+    port.flush()
     log.info("done: the unit is restarting")
 
 

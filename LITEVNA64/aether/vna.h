@@ -58,6 +58,7 @@ extern uint32_t hb_last_ms;              /* ms_ticks when they last ran */
 int  vna_band(void);                     /* -1 off, 0 low, 1 high */  /* 0 ok, <0 out of range */
 void synth_all_off(void);
 int  measure_point(int i, uint64_t f);   /* tunes, captures, stores pts[i] */
+int  measure_point_s11(int i, uint64_t f); /* 1-port S11-only capture (2 segments, 33% faster) */
 int  sweep_once(void);                   /* returns points measured */
 
 /* low level, for diagnostics */
@@ -66,6 +67,7 @@ int  ms_read(uint8_t reg, uint8_t *v, int n);
 void mx_write(uint8_t le, uint32_t w);
 float mcu_sensor_mv(void);
 int  capture3(int settle, uint16_t *buf, int *n_out, uint8_t *clip, cpx out[4]);   /* conversions lost, or -1 */
+int  capture2(int settle, uint16_t *buf, int *n_out, uint8_t *clip, cpx out[2]);   /* ref + port 1 only */
 void dft3(const uint16_t *buf, int settle, cpx out[4]);
 extern uint16_t adc_buf[];
 extern uint32_t capture_cycles, capture_seq, capture_retries;   /* of the last capture, first to last sample; recaptures */
@@ -110,7 +112,7 @@ static inline cpx c_mk(float r, float i) { cpx z = { r, i }; return z; }
 static inline cpx c_add(cpx a, cpx b) { return c_mk(a.re + b.re, a.im + b.im); }
 static inline cpx c_sub(cpx a, cpx b) { return c_mk(a.re - b.re, a.im - b.im); }
 static inline cpx c_mul(cpx a, cpx b) { return c_mk(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re); }
-static inline cpx c_div(cpx a, cpx b) { float d = b.re * b.re + b.im * b.im; return c_mk((a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d); }
+static inline cpx c_div(cpx a, cpx b) { float d = b.re * b.re + b.im * b.im; if (d < 1e-30f) return c_mk(0, 0); return c_mk((a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d); }
 static inline float c_abs2(cpx a) { return a.re * a.re + a.im * a.im; }
 float c_abs(cpx a);
 float c_db(cpx a);
