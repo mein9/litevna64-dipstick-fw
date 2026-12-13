@@ -157,7 +157,7 @@ static uint32_t mx_r4(uint32_t diva, int on)
     return (3u << 29) | (3u << 24) | (1u << 23) | (diva << 20) | (0xC0u << 12) | ((on ? 1u : 0u) << 5) | 4u;
 }
 static const uint32_t MX_R3 = (2u << 15) | (6u << 3) | 3u;                         /* CDM = 2, CDIV = 6 */
-static const uint32_t MX_R2 = (1u << 25) | (1u << 14) | (15u << 9) | (1u << 6) | 2u; /* DBR = 1 (48 MHz PFD), R = 1, CP = 15, PDP + */
+static const uint32_t MX_R2 = (1u << 31) | (1u << 25) | (1u << 14) | (15u << 9) | (1u << 6) | 2u; /* LDS = 1 (f_PFD > 32 MHz), DBR = 1 (48 MHz PFD), R = 1, CP = 15, PDP + */
 static const uint32_t MX_R1 = (3u << 29) | (1u << 15) | (MX_M << 3) | 1u;          /* CPL = 11, P = 1, M */
 static const uint32_t MX_R0_INIT = (100u << 15);                                    /* N = 100, F = 0 (4.8 GHz VCO) */
 static uint32_t mx_last_diva = 99;

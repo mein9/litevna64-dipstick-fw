@@ -68,10 +68,24 @@ char *dt_fmt_fixed(char *p, float v, int decimals) {
 
 static char *cat(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
 
-char *dt_fmt_freq(char *p, uint32_t hz) {
-  if (hz >= 1000000) { p = dt_fmt_fixed(p, hz / 1e6f, hz >= 100000000 ? 2 : 3); return cat(p, " MHz"); }
-  if (hz >= 1000)    { p = dt_fmt_fixed(p, hz / 1e3f, hz >= 100000 ? 0 : 1);    return cat(p, " kHz"); }
-  p = dt_fmt_uint(p, hz);
+char *dt_fmt_mhz(char *p, dt_freq_t hz, int decimals) {
+  uint32_t scale = 1, div = 1000000;
+  for (int i = 0; i < decimals; i++) { scale *= 10; div /= 10; }
+  uint64_t n = ((uint64_t)hz + div / 2) / div;
+  p = dt_fmt_uint(p, (uint32_t)(n / scale));
+  if (decimals) {
+    *p++ = '.';
+    uint32_t f = (uint32_t)(n % scale);
+    for (uint32_t d = scale / 10; d; d /= 10) *p++ = '0' + (f / d) % 10;
+    *p = 0;
+  }
+  return p;
+}
+
+char *dt_fmt_freq(char *p, dt_freq_t hz) {
+  if (hz >= 1000000) { p = dt_fmt_mhz(p, hz, hz >= 100000000 ? 2 : 3); return cat(p, " MHz"); }
+  if (hz >= 1000)    { p = dt_fmt_fixed(p, (uint32_t)hz / 1e3f, hz >= 100000 ? 0 : 1); return cat(p, " kHz"); }
+  p = dt_fmt_uint(p, (uint32_t)hz);
   return cat(p, " Hz");
 }
 
@@ -354,7 +368,7 @@ static void build_owner(const dt_model_t *m) { (void)m; }
 #define G_W 296
 #define G_H 92
 
-static int graph_x(const dt_model_t *m, uint32_t f) {
+static int graph_x(const dt_model_t *m, dt_freq_t f) {
   if (m->f1 <= m->f0) return G_X;
   if (f < m->f0) f = m->f0;
   if (f > m->f1) f = m->f1;
@@ -458,7 +472,7 @@ static void build_check(const dt_model_t *m) {
       dt_text(DT_W - 14, y + 7, &dt_font_small, T->muted, DT_RIGHT, "dip is outside");
       dt_text(DT_W - 14, y + 21, &dt_font_small, T->muted, DT_RIGHT, "the sweep");
     } else if (dir) {
-      uint32_t diff = m->f_dip > m->target ? m->f_dip - m->target : m->target - m->f_dip;
+      dt_freq_t diff = m->f_dip > m->target ? m->f_dip - m->target : m->target - m->f_dip;
       char *p = cat(b2, "dip is "); dt_fmt_freq(p, diff);
       dt_text(DT_W - 14, y + 7, &dt_font_small, T->muted, DT_RIGHT, dt_strdup(b2));
       dt_text(DT_W - 14, y + 21, &dt_font_small, T->muted, DT_RIGHT, dir < 0 ? "below target" : "above target");
@@ -485,7 +499,7 @@ static void build_check(const dt_model_t *m) {
   if (m->ref_curve && m->ref_n >= 2) {             // saved result, thin and muted under the live curve
     int16_t *pts = dt_pts;
     for (int i = 0; i < m->ref_n; i++) {
-      pts[2 * i] = graph_x(m, m->ref_f0 + (uint32_t)((uint64_t)(m->ref_f1 - m->ref_f0) * i / (m->ref_n - 1)));
+      pts[2 * i] = graph_x(m, m->ref_f0 + (dt_freq_t)((uint64_t)(m->ref_f1 - m->ref_f0) * i / (m->ref_n - 1)));
       pts[2 * i + 1] = graph_y(m->ref_curve[i] / 100.0f);
     }
     dt_polyline(pts, m->ref_n, 1, T->text);
@@ -499,8 +513,8 @@ static void build_check(const dt_model_t *m) {
     dt_polyline(pts, m->curve_n, 2, T->trace_color);
   }
   if (ok) dt_vline(graph_x(m, m->f_dip) - 1, G_Y, G_H, 2, T->strong);
-  dt_fmt_fixed(b1, m->f0 / 1e6f, 3);
-  dt_fmt_fixed(b2, m->f1 / 1e6f, 3);
+  dt_fmt_mhz(b1, m->f0, 3);
+  dt_fmt_mhz(b2, m->f1, 3);
   dt_text(G_X, G_Y + G_H + 4, &dt_font_small, T->muted, DT_LEFT, dt_strdup(b1));
   dt_text(DT_W / 2, G_Y + G_H + 4, &dt_font_small, T->muted, DT_CENTER, "MHz");
   dt_text(G_X + G_W, G_Y + G_H + 4, &dt_font_small, T->muted, DT_RIGHT, dt_strdup(b2));
@@ -880,9 +894,9 @@ static void chart_frame(const dt_model_t *m) {
   }
   dt_frame(x0, y0, w, h, 1, T->border);
   char b[16];
-  dt_fmt_fixed(b, m->f0 / 1e6f, 3); dt_text(x0, y0 + h + 4, &dt_font_small, T->muted, DT_LEFT, dt_strdup(b));
+  dt_fmt_mhz(b, m->f0, 3); dt_text(x0, y0 + h + 4, &dt_font_small, T->muted, DT_LEFT, dt_strdup(b));
   dt_text(DT_W / 2, y0 + h + 4, &dt_font_small, T->muted, DT_CENTER, "MHz");
-  dt_fmt_fixed(b, m->f1 / 1e6f, 3); dt_text(x0 + w, y0 + h + 4, &dt_font_small, T->muted, DT_RIGHT, dt_strdup(b));
+  dt_fmt_mhz(b, m->f1, 3); dt_text(x0 + w, y0 + h + 4, &dt_font_small, T->muted, DT_RIGHT, dt_strdup(b));
 }
 
 static void chart_marker(const dt_model_t *m) {
@@ -985,7 +999,7 @@ static void build_chart(const dt_model_t *m) {
   bool ok = m->chart_n >= 2;
   dt_text(18, y + 6, &dt_font_small, T->muted, DT_LEFT, "MARKER");
   if (ok) {
-    char *p = dt_fmt_fixed(b1, m->mk_f / 1e6f, m->mk_f < 100000000U ? 4 : 3);
+    char *p = dt_fmt_mhz(b1, m->mk_f, m->mk_f < 100000000U ? 4 : 3);
     cat(p, " MHz");
     dt_text(18, y + 22, &dt_font_title, T->strong, DT_LEFT, dt_strdup(b1));
     if (m->swr < 9.995f) dt_fmt_fixed(b2, m->swr, 2); else strcpy(b2, "HI");

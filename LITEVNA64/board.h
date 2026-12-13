@@ -31,7 +31,7 @@ int  lv_usb_ep0_busy(void);            /* an EP0 control transfer is in flight: 
 
 /* Raw reflection at hz (test port / reference). 0 = good, > 0 = measured with
  * a warning (clipping, weak reference), < 0 = no reading (re, im are 0). */
-int  lv_measure_s11(uint32_t hz, float *re, float *im);
+int  lv_measure_s11(uint64_t hz, float *re, float *im);
 void lv_sweep_begin(void);
 void lv_set_averaging(int n);          /* captures per point; 0 = by frequency */
 

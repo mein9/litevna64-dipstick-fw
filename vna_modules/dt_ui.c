@@ -142,6 +142,16 @@ static void dt_itu_store(int r) {
 
 typedef struct { const char *name, *span; freq_t lo, hi; uint8_t slot; } dt_calrange_t;
 static const dt_calrange_t dt_cal_ranges[] = {
+#ifdef DT_LITEVNA
+  {"HF ALL",    "1.5\x83" "32 MHz",      1500000ULL,   32000000ULL, 0},
+  {"VHF/UHF",   "45\x83" "500 MHz",     45000000ULL,  500000000ULL, 1},
+  {"LoRa/23cm", "800\x83" "1350 MHz",  800000000ULL, 1350000000ULL, 2},
+  {"WiFi 2.4G", "1\x83" "3 GHz",      1000000000ULL, 3000000000ULL, 3},
+  {"WiFi 5G",   "3\x83" "6.3 GHz",    3000000000ULL, 6300000000ULL, 4},
+};
+#define DT_CAL_PRESETS 5
+#define DT_CAL_BAND_SLOT (SAVEAREA_MAX - 1)   // "This band only" (slot 5)
+#else
   {"HF ALL",    "1.5\x83" "31 MHz",    1500000,   31000000, 0},
   {"VHF/UHF",   "45\x83" "475 MHz",   45000000,  475000000, 1},
   {"LoRa/33cm", "800\x83" "1000 MHz", 800000000, 1000000000, 2},
@@ -158,14 +168,22 @@ static const dt_calrange_t dt_cal_ranges[] = {
 };
 #define DT_CAL_PRESETS 3
 #endif
+#endif
 
 static const struct { const char *name, *span; uint8_t first, count; } dt_groups[] = {
   {"HF",             "160m\x83" "10m",   DT_BAND_HF_FIRST,   DT_BAND_VU_FIRST - DT_BAND_HF_FIRST},
   {"VHF / UHF",      "6m\x83" "23cm",    DT_BAND_VU_FIRST,   DT_BAND_LORA_FIRST - DT_BAND_VU_FIRST},
   {"LoRa / ISM",     "433 \x80 868 \x80 915", DT_BAND_LORA_FIRST, DT_BAND_SVC_FIRST - DT_BAND_LORA_FIRST},
+#ifdef DT_LITEVNA
+  {"Other services", "Air \x80 Marine \x80 GMRS \x80 CB", DT_BAND_SVC_FIRST, DT_BAND_SHF_FIRST - DT_BAND_SVC_FIRST},
+  {"WiFi / SHF",     "2.4G \x80 5G \x80 5.8G", DT_BAND_SHF_FIRST, DT_BAND_COUNT - DT_BAND_SHF_FIRST},
+};
+#define DT_GROUPS 5
+#else
   {"Other services", "Air \x80 Marine \x80 GMRS \x80 CB", DT_BAND_SVC_FIRST, DT_BAND_COUNT - DT_BAND_SVC_FIRST},
 };
 #define DT_GROUPS 4
+#endif
 
 #define DT_MULTI_MAX 10
 static struct {
@@ -214,11 +232,19 @@ static struct {
   const char *kp_err;
 } U;
 
+#ifdef DT_LITEVNA
+static const freq_t dt_tune_steps[] = {100, 1000, 10000, 100000, 1000000, 10000000, 100000000};
+#else
 static const freq_t dt_tune_steps[] = {100, 1000, 10000, 100000, 1000000};
+#endif
 #define DT_TUNE_STEPS (int)(sizeof dt_tune_steps / sizeof dt_tune_steps[0])
 
 static dt_model_t M;
+#ifdef DT_LITEVNA
+static char dt_cal_name[20];
+#else
 static char dt_cal_name[12];
+#endif
 static char dt_multi_txt[DT_MULTI_MAX][20];
 
 bool dt_ui_active(void) { return U.active; }
@@ -322,7 +348,11 @@ void dt_ui_redraw(void) { U.dirty = true; }
 // built in spi_buffer, which is free outside of drawing.
 //------------------------------------------------------------------------------
 #define DT_SAVED_MAX   10
+#ifdef DT_LITEVNA
+#define DT_SAVED_MAGIC 0xD76Au   // 64-bit freq_t layout
+#else
 #define DT_SAVED_MAGIC 0xD75Au
+#endif
 typedef struct {
   uint16_t magic, seq;
   uint8_t band, curve_n;
@@ -409,7 +439,7 @@ static void dt_saved_text(char *t, const dt_saved_t *r) {
   if (r->swr100 >= 999) { strcpy(t, "HIGH"); return; }
   char *p = dt_fmt_fixed(t, r->swr100 / 100.0f, 2);
   *p++ = ' '; *p++ = '\x80'; *p++ = ' ';
-  dt_fmt_fixed(p, r->f_dip / 1e6f, r->f_dip >= 100000000 ? 2 : 3);
+  dt_fmt_mhz(p, r->f_dip, r->f_dip >= 100000000 ? 2 : 3);
 }
 
 //------------------------------------------------------------------------------
@@ -585,7 +615,7 @@ static void dt_build_model(void) {
           }
           char *p = dt_fmt_fixed(t, U.multi_swr[i], 2);
           *p++ = ' '; *p++ = '\x80'; *p++ = ' ';
-          dt_fmt_fixed(p, U.multi_f[i] / 1e6f, U.multi_f[i] >= 100000000 ? 2 : 3);
+          dt_fmt_mhz(p, U.multi_f[i], U.multi_f[i] >= 100000000 ? 2 : 3);
           M.items[i].value = t;
           M.items[i].value_good = U.multi_swr[i] <= 1.5f;
           M.items[i].value_warn = U.multi_swr[i] > 2.0f;
@@ -626,12 +656,20 @@ static void dt_build_model(void) {
   case V_CAL_SETUP:
     M.screen = DT_SCR_LIST; M.title = "CALIBRATE"; M.cal = dt_cal_ok();
     for (int i = 0; i < DT_CAL_PRESETS; i++) M.items[i].value = dt_cal_ranges[i].span;
+#ifdef DT_LITEVNA
+    M.items[0].label = "HF all bands";
+    M.items[1].label = "VHF / UHF";
+    M.items[2].label = "LoRa / 33cm / 23cm";
+    M.items[3].label = "WiFi 2.4G (1-3G)";
+    M.items[4].label = "WiFi 5G (3-6.3G)";
+#else
     M.items[0].label = "HF all bands"; M.items[1].label = "VHF / UHF"; M.items[2].label = "LoRa / 33cm";
 #ifdef DT_V2
 #ifdef DT_F1
     M.items[3].label = "1 to 1.3 GHz";
 #else
     M.items[3].label = "1 to 3 GHz";
+#endif
 #endif
 #endif
     M.n_items = DT_CAL_PRESETS;
@@ -871,7 +909,11 @@ static void dt_build_model(void) {
     else             dt_set_keys("BACK", "kHz", "MHz", NULL);
     break;
   case V_SAVED: {
+#ifdef DT_LITEVNA
+    static char lbl[DT_SAVED_MAX][18];
+#else
     static char lbl[DT_SAVED_MAX][12];
+#endif
     int n = dt_saved_count();
     M.screen = DT_SCR_LIST; M.title = "SAVED RESULTS";
     for (int i = 0; i < n; i++) {
@@ -1473,7 +1515,7 @@ static void dt_open_band(int b) {
   U.cmp_seq = 0;
   if (dt_band_cal_slot(b) < 0) {                   // no calibration covers it: calibrate first
     dt_band = b;
-    int sel = 3;
+    int sel = DT_CAL_PRESETS;
     for (int i = 0; i < DT_CAL_PRESETS; i++)
       if (dt_band_lo(b) >= dt_cal_ranges[i].lo && dt_band_hi(b) <= dt_cal_ranges[i].hi) { sel = i; break; }
     dt_go(V_CAL_SETUP, sel);
@@ -1492,7 +1534,12 @@ static int dt_band_step_target(int dir) {
   int first, end;
   if (dt_band < DT_BAND_LORA_FIRST)     { first = DT_BAND_HF_FIRST;   end = DT_BAND_LORA_FIRST; }
   else if (dt_band < DT_BAND_SVC_FIRST) { first = DT_BAND_LORA_FIRST; end = DT_BAND_SVC_FIRST; }
+#ifdef DT_LITEVNA
+  else if (dt_band < DT_BAND_SHF_FIRST) { first = DT_BAND_SVC_FIRST;  end = DT_BAND_SHF_FIRST; }
+  else                                  { first = DT_BAND_SHF_FIRST;  end = DT_BAND_COUNT; }
+#else
   else                                  { first = DT_BAND_SVC_FIRST;  end = DT_BAND_COUNT; }
+#endif
   freq_t cur = dt_band_lo(dt_band);
   int best = -1;
   for (int b = first; b < end; b++) {
@@ -1606,7 +1653,11 @@ static void dt_tune_open(void) {
     if (U.have && (U.res.flags & DTM_VALID) && !(U.res.flags & DTM_OPEN) &&
         U.res.f_dip >= frequency0 && U.res.f_dip <= frequency1) f = U.res.f_dip;   // start at the dip
   }
+#ifdef DT_LITEVNA
+  U.tune_step = f >= 1000000000ULL ? 4 : f >= 100000000ULL ? 3 : 2;  // 1 MHz on GHz+, 100 kHz VHF/UHF, else 10 kHz
+#else
   U.tune_step = f >= 100000000 ? 3 : 2;            // 100 kHz on VHF and up, else 10 kHz
+#endif
   freq_t st = dt_tune_steps[U.tune_step];
   U.tune_f = (f + st / 2) / st * st;
   dt_enter();
@@ -1661,7 +1712,11 @@ static freq_t dt_kp_value(uint32_t unit) {
   }
   if (!digits) return 0;
   uint64_t hz = whole * unit + frac * unit / div;
+#ifdef DT_LITEVNA
+  return (freq_t)hz;
+#else
   return hz > 0xFFFFFFFFULL ? 0 : (freq_t)hz;
+#endif
 }
 
 static void dt_kp_enter(uint32_t unit) {
@@ -1868,7 +1923,7 @@ static void dt_key(int k) {
     if (k == 3) dt_band_step(1);
     if (k == 4) {
       if (!dt_cal_ok()) {                           // CAL: calibrate this band's range
-        int sel = dt_band >= 0 ? 3 : 0;
+        int sel = dt_band >= 0 ? DT_CAL_PRESETS : 0;
         for (int i = 0; dt_band >= 0 && i < DT_CAL_PRESETS; i++)
           if (dt_band_lo(dt_band) >= dt_cal_ranges[i].lo && dt_band_hi(dt_band) <= dt_cal_ranges[i].hi) { sel = i; break; }
         dt_go(V_CAL_SETUP, sel);

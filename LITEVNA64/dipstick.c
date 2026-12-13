@@ -29,17 +29,17 @@
 //------------------------------------------------------------------------------
 // The NanoVNA-D names DipStick is written against
 //------------------------------------------------------------------------------
-typedef uint32_t freq_t;
+typedef uint64_t freq_t;
 typedef uint32_t systime_t;
 #define SWEEP_POINTS_MAX 201
 #define SWEEP_POINTS_MIN 21
-#define SAVEAREA_MAX 5
+#define SAVEAREA_MAX 6
 #define TRACES_MAX 4
 #define LCD_WIDTH 480                       // the layout grid on its side: touch_position() answers in this
 #define LCD_HEIGHT 320
 #define SPI_BUFFER_SIZE (LV_W * 16)         // drawing band: 16 rows
-#define FREQUENCY_MIN 50000U
-#define FREQUENCY_MAX 3000000000U           // DipStick keeps frequencies in 32 bits; the unit itself goes on to 6.3 GHz
+#define FREQUENCY_MIN 50000ULL
+#define FREQUENCY_MAX 6300000000ULL         // full LiteVNA 64 hardware range: 50 kHz - 6.3 GHz
 #define INFINITY_F INFINITY
 #define vna_isinff(x) isinf(x)
 #define vna_sqrtf(x) sqrtf(x)
@@ -96,11 +96,12 @@ enum { TRC_LOGMAG = 0, TRC_SMITH = 3, TRC_SWR = 6, TRC_R = 9, TRC_X = 10 };
 
 // Bands, modes and results: as in nanovna.h
 typedef struct { freq_t lo, hi; const char *name; } dt_band_t;
-#define DT_BAND_COUNT     26   // with ADS-B 978 and 1090
+#define DT_BAND_COUNT     29   // with ADS-B 978/1090 and WiFi/SHF
 #define DT_BAND_HF_FIRST    0
 #define DT_BAND_VU_FIRST   10
 #define DT_BAND_LORA_FIRST 16
 #define DT_BAND_SVC_FIRST  19
+#define DT_BAND_SHF_FIRST  26
 enum { DT_MODE_BAND = 0, DT_MODE_CW, DT_MODE_DIGI, DT_MODE_SSB, DT_MODE_AM, DT_MODE_FM, DT_MODE_COUNT };
 enum { DT_ITU_R1 = 1, DT_ITU_R2 = 2, DT_ITU_R3 = 3 };
 typedef struct { uint8_t flags, stamp; float swr, r, x; freq_t f_dip, bw_lo, bw_hi; } dt_result_t;
@@ -127,7 +128,8 @@ float dt_port_z(void);
 //------------------------------------------------------------------------------
 // What is kept in flash (in the area AetherVNA sets aside for saved data)
 //------------------------------------------------------------------------------
-#define LV_MAGIC       0x564C5444u                  // "DTLV"
+#define LV_MAGIC       0x564C5444u                  // "DTLV" (config_t)
+#define LV_CAL_MAGIC   0x324C5444u                  // "DTL2" (properties_t with 64-bit freq_t)
 #define CONFIG_ADDR    (LV_FLASH_BASE)              // 1 sector
 #define RESULTS_ADDR   (LV_FLASH_BASE + 0x0800u)    // 1 sector: saved results
 #define SLOT_ADDR(i)   (LV_FLASH_BASE + 0x1000u + (uint32_t)(i) * 0x2000u)   // 4 sectors a calibration
@@ -136,13 +138,15 @@ float dt_port_z(void);
 
 typedef struct {
   uint32_t magic;
+  uint16_t _cal_status, _sweep_points;
   freq_t _cal_frequency0, _cal_frequency1, _frequency0, _frequency1;
-  uint16_t _cal_status, _sweep_points, _cal_sweep_points;
+  uint16_t _cal_sweep_points;
   uint8_t _reserved, _spare;
   float _cal_data[5][SWEEP_POINTS_MAX][2];
   uint32_t checksum;
 } properties_t;
 _Static_assert(sizeof(properties_t) <= 0x2000, "a calibration fits its four sectors");
+_Static_assert(offsetof(properties_t, checksum) % 4 == 0, "checksum offset word-aligned");
 
 // Touch: screen = a * reading + b on each axis, on the layout grid on its side (480 x 320).
 // `touch_swap`: the grid's long axis is the controller's second reading (it is on this board).
@@ -195,13 +199,13 @@ static void config_load(void) {
 static const properties_t *get_properties(int id) {
   if (id < 0 || id >= SAVEAREA_MAX) return NULL;
   const properties_t *p = (const properties_t *)SLOT_ADDR(id);
-  if (p->magic != LV_MAGIC || p->checksum != checksum(p, offsetof(properties_t, checksum))) return NULL;
+  if (p->magic != LV_CAL_MAGIC || p->checksum != checksum(p, offsetof(properties_t, checksum))) return NULL;
   return p;
 }
 static bool caldata_verify(int id) { return get_properties(id) != NULL; }
 static int caldata_save(int id) {
   if (id < 0 || id >= SAVEAREA_MAX) return -1;
-  current_props.magic = LV_MAGIC;
+  current_props.magic = LV_CAL_MAGIC;
   current_props.checksum = checksum(&current_props, offsetof(properties_t, checksum));
   return lv_flash_erase(SLOT_ADDR(id), 0x2000) && lv_flash_write(SLOT_ADDR(id), &current_props, sizeof current_props) ? 0 : -1;
 }
@@ -268,10 +272,10 @@ static void cal_interpolate(freq_t f, float c[3][2]) {
   if (n < 2 || f <= cal_frequency0) i = 0;
   else if (f >= cal_frequency1) { i = n - 2; t = 1; }
   else {
-    uint32_t span = cal_frequency1 - cal_frequency0;
+    uint64_t span = cal_frequency1 - cal_frequency0;
     uint64_t pos = (uint64_t)(f - cal_frequency0) * (uint32_t)(n - 1);
     i = (int)(pos / span);
-    t = (float)(uint32_t)(pos % span) / (float)span;
+    t = (float)(pos % span) / (float)span;
     if (i > n - 2) { i = n - 2; t = 1; }
   }
   for (int k = 0; k < 3; k++)

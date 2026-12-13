@@ -58,9 +58,11 @@ This port drives exactly the same pins, so the same limit applies.
 - **Which way up:** the first start puts the top of the picture at what is
   the left edge of the stock firmware's screen. If that is wrong for how you
   hold it, Settings > Screen turns it round.
-- **Frequencies stop at 3 GHz** (DipStick keeps them in 32 bits), as on the
-  NanoVNA-F V2 and V2_2 ports. Calibration ranges: HF, VHF/UHF, LoRa/33cm and
-  1 to 3 GHz, plus "this band only".
+- **Full 50 kHz to 6.3 GHz range** (64-bit `freq_t`), with Wi-Fi / SHF band
+  presets (**WiFi 2.4G**, **WiFi 5G**, **5.8G ISM** under Band > WiFi / SHF)
+  and five calibration ranges: HF (1.5–32 MHz), VHF/UHF (45–500 MHz),
+  LoRa/33cm/23cm (800–1350 MHz), WiFi 2.4G (1–3 GHz), and WiFi 5G (3–6.3 GHz),
+  plus "this band only" (slot 5) for dense 201-point single-band calibration.
 - **No starter calibrations.** Calibrate a range before trusting a reading.
 - **Sweeps are slower than on the H4**: one-port S11 measurements now use a
   2-segment capture (Reference + Port 1 only, skipping unused Port 2 — 33%
@@ -138,7 +140,7 @@ and says so on the screen; `sh compile.sh info` makes one that writes nothing
 and shows the option bytes and facts about the bootloader, with a read-only
 `dump` console command.
 
-DipStick keeps its data at 0x08050000 to 0x0805AFFF, inside the area AetherVNA
+DipStick keeps its data at 0x08050000 to 0x0805CFFF, inside the area AetherVNA
 uses for the same purpose. Where the stock firmware keeps its own settings
 is outside that area and DipStick never writes there.
 
@@ -188,9 +190,12 @@ prefix, for example `CROSS=~/.platformio/packages/toolchain-gccarmnoneeabi/bin/a
 AetherVNA's own calibration, screens, SD card and console are left out; the
 linker drops what `vna.c` then no longer needs.
 
-Shared code changed for this port: three lines in `vna_modules/dt_ui.c` (the
-About screen's version line, under `DT_LITEVNA`) and enabling `dt_cal_repair()`
-for `DT_LITEVNA` in `vna_modules/dt_analyzer.c`.
+Shared code changed for this port (all guarded under `DT_LITEVNA` / `DT_BAND_COUNT > 26`,
+leaving H4 and V2 builds unchanged): 64-bit `dt_freq_t` and exact integer MHz
+formatting in `vna_modules/dt_screens.{h,c}`, 64-bit dip/crossing math plus Wi-Fi / SHF
+band presets and `dt_cal_repair()` in `vna_modules/dt_analyzer.c`, and Wi-Fi / SHF
+band group, 5 SHF calibration ranges, GHz Tune Mode steps, 64-bit keypad parsing,
+and the About screen version line in `vna_modules/dt_ui.c`.
 
 ## What to test first
 

@@ -54,6 +54,12 @@ const dt_band_t dt_bands[DT_BAND_COUNT] = {
   { 968000000,  988000000, "ADS-B 978"},
   {1080000000, 1100000000, "ADS-B 1090"},
 #endif
+#if DT_BAND_COUNT > 26
+  // Wi-Fi / SHF bands (LiteVNA 64: 50 kHz - 6.3 GHz)
+  {2400000000ULL, 2483500000ULL, "WiFi 2.4G"},
+  {5150000000ULL, 5850000000ULL, "WiFi 5G"},
+  {5725000000ULL, 5875000000ULL, "5.8G ISM"},
+#endif
 };
 
 // Sparse ITU edge overrides (flash). Bands not listed keep dt_bands[] edges.
@@ -112,6 +118,11 @@ static const freq_t dt_mode_hz[3][DT_BAND_COUNT][DT_MODE_COUNT - 1] = {
     /* ADS978*/ {        0, 978000000UL,         0,         0,         0 },
     /* ADS1090*/{        0,1090000000UL,         0,         0,         0 },
 #endif
+#if DT_BAND_COUNT > 26
+    /* WiFi2.4*/{        0,2442000000ULL,        0,         0,         0 },
+    /* WiFi5G */{        0,5500000000ULL,        0,         0,         0 },
+    /* 5.8ISM */{        0,5800000000ULL,        0,         0,         0 },
+#endif
   },
   { /* Region 2 (Americas) — ARRL / FCC Extra */
     /* 160m  */ { 1821500UL,  1805000UL,  1921500UL,  1885000UL,         0 },
@@ -142,6 +153,11 @@ static const freq_t dt_mode_hz[3][DT_BAND_COUNT][DT_MODE_COUNT - 1] = {
     /* ADS978*/ {        0, 978000000UL,         0,         0,         0 },
     /* ADS1090*/{        0,1090000000UL,         0,         0,         0 },
 #endif
+#if DT_BAND_COUNT > 26
+    /* WiFi2.4*/{        0,2442000000ULL,        0,         0,         0 },
+    /* WiFi5G */{        0,5500000000ULL,        0,         0,         0 },
+    /* 5.8ISM */{        0,5800000000ULL,        0,         0,         0 },
+#endif
   },
   { /* Region 3 (Asia-Pacific) — IARU R3 2024 */
     /* 160m  */ { 1815000UL,  1835000UL,  1920000UL,  1855000UL,         0 },
@@ -171,6 +187,11 @@ static const freq_t dt_mode_hz[3][DT_BAND_COUNT][DT_MODE_COUNT - 1] = {
 #if DT_BAND_COUNT > 24
     /* ADS978*/ {        0, 978000000UL,         0,         0,         0 },
     /* ADS1090*/{        0,1090000000UL,         0,         0,         0 },
+#endif
+#if DT_BAND_COUNT > 26
+    /* WiFi2.4*/{        0,2442000000ULL,        0,         0,         0 },
+    /* WiFi5G */{        0,5500000000ULL,        0,         0,         0 },
+    /* 5.8ISM */{        0,5800000000ULL,        0,         0,         0 },
 #endif
   },
 };
@@ -284,8 +305,9 @@ static freq_t dt_cross(int i, int j, float level) {
   float t = vna_isinff(sj) ? 0.0f : (level - si) / (sj - si);
   if (t < 0.0f) t = 0.0f;
   if (t > 1.0f) t = 1.0f;
-  int32_t df = (int32_t)getFrequency(j) - (int32_t)getFrequency(i);
-  return getFrequency(i) + (int32_t)(t * df);
+  freq_t fi = getFrequency(i), fj = getFrequency(j);
+  int64_t df = (int64_t)fj - (int64_t)fi;
+  return (freq_t)((int64_t)fi + (int64_t)(t * (float)df));
 }
 
 static void prepare_dt_analyzer(uint8_t type, uint8_t update_mask) {
@@ -317,7 +339,7 @@ static void prepare_dt_analyzer(uint8_t type, uint8_t update_mask) {
     if (!vna_isinff(y0) && !vna_isinff(y2) && den > 0.0f) {
       float d = 0.5f * (y0 - y2) / den;
       if (d > -0.5f && d < 0.5f)
-        dt.f_dip = getFrequency(imin) + (int32_t)(d * (float)getFrequencyStep());
+        dt.f_dip = (freq_t)((int64_t)getFrequency(imin) + (int64_t)(d * (float)getFrequencyStep()));
     }
   }
   if (smin <= DT_SWR_OK) {                           // 2:1 bandwidth around the dip
